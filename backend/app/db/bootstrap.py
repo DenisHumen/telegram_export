@@ -109,6 +109,68 @@ async def _apply_soft_migrations() -> None:
             except Exception as exc:  # noqa: BLE001
                 log.warning("Could not drop the FULLTEXT index: %s", exc)
 
+        # chats.live_enabled arrived with the live feed. Existing databases get
+        # the column, and every chat that already has an archive starts being
+        # followed — that is what people expect after an upgrade.
+        has_live = await conn.execute(
+            text(
+                "SELECT COUNT(*) FROM information_schema.columns "
+                "WHERE table_schema = DATABASE() AND table_name = 'chats' "
+                "AND column_name = 'live_enabled'"
+            )
+        )
+        if not has_live.scalar():
+            await conn.execute(
+                text("ALTER TABLE chats ADD COLUMN live_enabled TINYINT(1) NOT NULL DEFAULT 0")
+            )
+            await conn.execute(text("UPDATE chats SET live_enabled = 1 WHERE messages_cached > 0"))
+            log.info("Added chats.live_enabled (archived chats are now followed live)")
+
+
+async def _ensure_admin() -> None:
+    """Create the first administrator when the user table is empty.
+
+    The password comes from ``TGV_ADMIN_PASSWORD``; without it a random one is
+    generated and written to ``data/admin_password.txt`` (and the log), so a
+    fresh install is never left open.
+    """
+    import secrets
+
+    from sqlalchemy import func, select
+
+    from app.db.models import AppUser
+    from app.db.session import session_scope
+    from app.security import hash_password
+
+    async with session_scope() as session:
+        count = int(await session.scalar(select(func.count(AppUser.id))) or 0)
+        if count:
+            return
+        username = (settings.admin_username or "admin").strip().lower() or "admin"
+        password = settings.admin_password or secrets.token_urlsafe(12)
+        session.add(
+            AppUser(
+                username=username,
+                display_name="Администратор",
+                password_hash=hash_password(password),
+                role="admin",
+                all_chats=True,
+                can_export=True,
+            )
+        )
+        if not settings.admin_password:
+            target = settings.data_path / "admin_password.txt"
+            target.write_text(f"{username}\n{password}\n", encoding="utf-8")
+            try:
+                target.chmod(0o600)
+            except OSError:  # pragma: no cover
+                pass
+            log.warning(
+                "Created administrator '%s' with a generated password — see %s", username, target
+            )
+        else:
+            log.info("Created administrator '%s' (password from TGV_ADMIN_PASSWORD)", username)
+
 
 async def _stamp_schema_version() -> None:
     """Record the app version that last touched this schema."""
@@ -144,6 +206,7 @@ async def init_db() -> None:
     await ensure_database_exists()
     await create_tables()
     await _apply_soft_migrations()
+    await _ensure_admin()
     await _stamp_schema_version()
 
 

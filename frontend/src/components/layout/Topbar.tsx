@@ -1,8 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Check, ChevronDown, Plus, Search } from 'lucide-react';
+import { Check, ChevronDown, KeyRound, LogOut, Plus, Search } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
 import { cn } from '../../lib/cn';
-import { useAccounts, useChats } from '../../hooks/queries';
+import { useAccounts, useChats, useMe } from '../../hooks/queries';
+import * as api from '../../api/client';
+import { ROLE_LABEL } from '../../lib/roles';
+import { toast } from '../../store/ui';
+import { Modal } from '../ui/Modal';
+import { Button } from '../ui/Button';
+import { TextField } from '../ui/Field';
 import { useDebounce } from '../../hooks/useDebounce';
 import { useWsStatus, wsClient } from '../../hooks/useWebSocket';
 import { usePageStore, useUiStore } from '../../store/ui';
@@ -40,6 +47,8 @@ function WsIndicator() {
 
 function AccountSwitcher() {
   const { data: accounts } = useAccounts();
+  const { data: me } = useMe();
+  const isAdminUser = Boolean(me?.is_admin);
   const activeAccountId = useUiStore((state) => state.activeAccountId);
   const setActiveAccountId = useUiStore((state) => state.setActiveAccountId);
   const [open, setOpen] = useState(false);
@@ -127,14 +136,16 @@ function AccountSwitcher() {
               <p className="px-3 py-4 text-center text-[12.5px] text-muted">Аккаунтов пока нет</p>
             ) : null}
           </div>
-          <Link
-            to="/accounts/new"
-            onClick={() => setOpen(false)}
-            className="flex items-center gap-2 border-t border-border px-3 py-2.5 text-[12.5px] text-dim transition-colors duration-120 hover:bg-veil hover:text-text"
-          >
-            <Plus className="h-3.5 w-3.5" aria-hidden />
-            Добавить аккаунт
-          </Link>
+          {isAdminUser ? (
+            <Link
+              to="/accounts/new"
+              onClick={() => setOpen(false)}
+              className="flex items-center gap-2 border-t border-border px-3 py-2.5 text-[12.5px] text-dim transition-colors duration-120 hover:bg-veil hover:text-text"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden />
+              Добавить аккаунт
+            </Link>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -239,6 +250,131 @@ function GlobalSearch() {
   );
 }
 
+function PasswordDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [busy, setBusy] = useState(false);
+  const submit = async () => {
+    if (next.length < 8) {
+      toast.error('Новый пароль — минимум 8 символов');
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.changePassword(current, next);
+      toast.success('Пароль изменён', 'Остальные устройства вышли из системы.');
+      setCurrent('');
+      setNext('');
+      onClose();
+    } catch (err) {
+      toast.error('Не удалось сменить пароль', api.errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="Смена пароля"
+      size="sm"
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Отмена
+          </Button>
+          <Button variant="primary" loading={busy} onClick={() => void submit()}>
+            Сменить
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <TextField label="Текущий пароль" type="password" value={current} onChange={(e) => setCurrent(e.target.value)} autoComplete="current-password" />
+        <TextField label="Новый пароль" type="password" value={next} onChange={(e) => setNext(e.target.value)} hint="Минимум 8 символов" autoComplete="new-password" />
+      </div>
+    </Modal>
+  );
+}
+
+function UserMenu() {
+  const { data: me } = useMe();
+  const queryClient = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [passwordOpen, setPasswordOpen] = useState(false);
+  const boxRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onClick = (event: MouseEvent) => {
+      if (!boxRef.current?.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener('mousedown', onClick);
+    return () => document.removeEventListener('mousedown', onClick);
+  }, [open]);
+
+  if (!me) return null;
+  const name = me.display_name || me.username;
+
+  const signOut = async () => {
+    try {
+      await api.logout();
+    } finally {
+      wsClient.stop();
+      queryClient.clear();
+      window.location.assign('/');
+    }
+  };
+
+  return (
+    <div className="relative" ref={boxRef}>
+      <button
+        type="button"
+        onClick={() => setOpen((value) => !value)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={`Пользователь ${name}`}
+        className="flex h-8 items-center gap-2 rounded-control pl-1 pr-1.5 transition-colors duration-120 hover:bg-veil"
+      >
+        <Avatar name={name} seed={me.id + 1000} size={24} />
+        <ChevronDown className="h-3.5 w-3.5 text-muted" aria-hidden />
+      </button>
+      {open ? (
+        <div role="menu" className="elevated absolute right-0 top-[calc(100%+8px)] z-50 w-[240px] animate-scale-in overflow-hidden">
+          <div className="border-b border-border px-3 py-2.5">
+            <p className="truncate text-[13px] font-medium text-text">{name}</p>
+            <p className="truncate text-[11.5px] text-muted">
+              @{me.username} · {ROLE_LABEL[me.role]}
+            </p>
+          </div>
+          <div className="p-1.5">
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                setPasswordOpen(true);
+              }}
+              className="flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-[13px] text-dim hover:bg-veil hover:text-text"
+            >
+              <KeyRound className="h-4 w-4" aria-hidden /> Сменить пароль
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => void signOut()}
+              className="flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-[13px] text-danger hover:bg-danger/10"
+            >
+              <LogOut className="h-4 w-4" aria-hidden /> Выйти
+            </button>
+          </div>
+        </div>
+      ) : null}
+      <PasswordDialog open={passwordOpen} onClose={() => setPasswordOpen(false)} />
+    </div>
+  );
+}
+
 export function Topbar() {
   const title = usePageStore((state) => state.title);
   const subtitle = usePageStore((state) => state.subtitle);
@@ -267,6 +403,7 @@ export function Topbar() {
           <WsIndicator />
           <span className="mx-0.5 h-5 w-px bg-border" aria-hidden />
           <AccountSwitcher />
+          <UserMenu />
         </div>
       </div>
     </header>

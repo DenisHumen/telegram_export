@@ -1,0 +1,10 @@
+**/node_modules
+**/.venv
+**/__pycache__
+frontend/dist
+data
+deploy/data
+deploy/.env
+.env
+.git
+docs/assets

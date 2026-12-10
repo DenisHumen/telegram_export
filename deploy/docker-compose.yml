@@ -1,0 +1,116 @@
+# TgVault — production stack (web app + MySQL + Redis + GPU transcriber).
+#
+#   cd deploy && cp .env.example .env   # fill in secrets
+#   docker compose up -d --build
+#
+# Every service restarts by itself (also after a server reboot: the Docker
+# daemon starts at boot and brings back everything marked unless-stopped).
+# MySQL and Redis are reachable only inside the stack's network.
+
+name: tgvault
+
+services:
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in deploy/.env}
+      MYSQL_DATABASE: tgvault
+      MYSQL_USER: tgvault
+      MYSQL_PASSWORD: ${TGV_MYSQL_PASSWORD:?set TGV_MYSQL_PASSWORD in deploy/.env}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --innodb-buffer-pool-size=1G
+    volumes:
+      - mysql:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${MYSQL_ROOT_PASSWORD}"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1000"]
+    volumes:
+      - redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  app:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: tgvault-app:latest
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      TGV_HOST: 0.0.0.0
+      TGV_PORT: "8077"
+      TGV_DATA_DIR: /data
+      TGV_MYSQL_HOST: mysql
+      TGV_MYSQL_PORT: "3306"
+      TGV_MYSQL_USER: tgvault
+      TGV_MYSQL_DB: tgvault
+      TGV_REDIS_URL: redis://redis:6379/0
+      TGV_REDIS_ENABLED: "true"
+    ports:
+      - "${TGV_BIND:-0.0.0.0}:${TGV_PUBLIC_PORT:-8077}:8077"
+    volumes:
+      - ${TGV_DATA_PATH:-./data}:/data
+    stop_grace_period: 30s
+
+  transcriber:
+    build:
+      context: ../transcriber
+    image: tgvault-transcriber:latest
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      TGV_MYSQL_HOST: mysql
+      TGV_MYSQL_PORT: "3306"
+      TGV_MYSQL_USER: tgvault
+      TGV_MYSQL_PASSWORD: ${TGV_MYSQL_PASSWORD}
+      TGV_MYSQL_DB: tgvault
+      TGV_REDIS_URL: redis://redis:6379/0
+      TGV_DATA_DIR: /data
+      MODELS_DIR: /models
+      WHISPER_MODEL: ${WHISPER_MODEL:-large-v3}
+      WHISPER_COMPUTE_TYPE: ${WHISPER_COMPUTE_TYPE:-float16}
+      WHISPER_LANGUAGE: ${WHISPER_LANGUAGE:-}
+      WHISPER_BEAM_SIZE: ${WHISPER_BEAM_SIZE:-5}
+      TRANSCRIBE_KINDS: voice,video_note
+    volumes:
+      - ${TGV_DATA_PATH:-./data}:/data:ro
+      - models:/models
+      # GPU without nvidia-container-toolkit: the driver's user-space library
+      # from the host plus the device nodes below. CUDA itself (cuBLAS/cuDNN)
+      # ships inside the image.
+      - /usr/lib/x86_64-linux-gnu/libcuda.so.1:/usr/lib/x86_64-linux-gnu/libcuda.so.1:ro
+      - /usr/lib/x86_64-linux-gnu/libnvidia-ptxjitcompiler.so.1:/usr/lib/x86_64-linux-gnu/libnvidia-ptxjitcompiler.so.1:ro
+    devices:
+      - /dev/nvidia0:/dev/nvidia0
+      - /dev/nvidiactl:/dev/nvidiactl
+      - /dev/nvidia-uvm:/dev/nvidia-uvm
+      - /dev/nvidia-uvm-tools:/dev/nvidia-uvm-tools
+    stop_grace_period: 20s
+
+volumes:
+  mysql:
+  redis:
+  models:

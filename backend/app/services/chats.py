@@ -6,10 +6,10 @@ import logging
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Select, func, or_, select
+from sqlalchemy import Select, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Chat, MediaFile, Message
+from app.db.models import Chat, MediaFile, Message, Transcript
 
 log = logging.getLogger("tgvault.chats")
 
@@ -58,6 +58,7 @@ def serialize_chat(chat: Chat) -> dict[str, Any]:
         "media_cached": chat.media_cached,
         "bytes_cached": chat.bytes_cached,
         "last_synced_at": _iso(chat.last_synced_at),
+        "live_enabled": bool(chat.live_enabled),
     }
 
 
@@ -87,8 +88,11 @@ async def list_chats(
     page: int = 1,
     page_size: int = 50,
     only_cached: bool = False,
+    chat_ids: frozenset[int] | set[int] | None = None,
 ) -> dict[str, Any]:
     query = select(Chat).where(Chat.account_id == account_id)
+    if chat_ids is not None:
+        query = query.where(Chat.id.in_(chat_ids or {0}))
     if search:
         pattern = f"%{search.strip()}%"
         query = query.where(or_(Chat.title.like(pattern), Chat.username.like(pattern)))
@@ -206,9 +210,16 @@ async def list_messages(
 ) -> dict[str, Any]:
     query = select(Message).where(Message.chat_id == chat_id)
     if search:
-        query = query.where(Message.text.like(f"%{search.strip()}%"))
+        pattern = f"%{search.strip()}%"
+        # Voice messages are searchable by what was said in them.
+        in_transcript = exists().where(
+            Transcript.message_id == Message.id, Transcript.text.like(pattern)
+        )
+        query = query.where(or_(Message.text.like(pattern), in_transcript))
     if media_type and media_type != "all":
-        if media_type == "any":
+        if media_type == "speech":
+            query = query.where(Message.media_type.in_(("voice", "video_note")))
+        elif media_type == "any":
             query = query.where(Message.has_media.is_(True))
         else:
             query = query.where(Message.media_type == media_type)
@@ -243,49 +254,99 @@ async def list_messages(
         )
 
     rows, total, pages = await _paginate(session, query, page, page_size)
-
-    files_by_message: dict[int, list[dict[str, Any]]] = {}
-    if rows:
-        media_rows = (
-            await session.execute(
-                select(MediaFile).where(MediaFile.message_id.in_([r.id for r in rows]))
-            )
-        ).scalars().all()
-        for media in media_rows:
-            files_by_message.setdefault(media.message_id, []).append(
-                {
-                    "id": media.id,
-                    "kind": media.kind,
-                    "file_name": media.file_name,
-                    "size": media.size,
-                    "status": media.status,
-                    "rel_path": media.rel_path,
-                }
-            )
-
+    files_by_message = await files_for_messages(session, [r.id for r in rows])
     return {
-        "items": [
-            {
-                "id": row.id,
-                "tg_message_id": row.tg_message_id,
-                "date": _iso(row.date),
-                "sender_id": row.sender_id,
-                "sender_name": row.sender_name,
-                "text": row.text,
-                "media_type": row.media_type,
-                "has_media": bool(row.has_media),
-                "grouped_id": row.grouped_id,
-                "views": row.views,
-                "reply_to_msg_id": row.reply_to_msg_id,
-                "is_service": bool(row.is_service),
-                "files": files_by_message.get(row.id, []),
-            }
-            for row in rows
-        ],
+        "items": [serialize_message(row, files_by_message.get(row.id, [])) for row in rows],
         "total": total,
         "page": max(1, page),
         "page_size": page_size,
         "pages": pages,
+    }
+
+
+def serialize_transcript(t: Transcript | None) -> dict[str, Any] | None:
+    if t is None:
+        return None
+    return {
+        "status": t.status,
+        "text": t.text,
+        "polished": bool(t.text_raw and t.text_raw != t.text),
+        "language": t.language,
+        "model": t.model,
+        "error": t.error,
+        "updated_at": _iso(t.updated_at),
+    }
+
+
+def serialize_file(media: MediaFile, transcript: Transcript | None = None) -> dict[str, Any]:
+    return {
+        "id": media.id,
+        "kind": media.kind,
+        "file_name": media.file_name,
+        "size": media.size,
+        "status": media.status,
+        "rel_path": media.rel_path,
+        "mime_type": media.mime_type,
+        "duration": media.duration,
+        "width": media.width,
+        "height": media.height,
+        "transcript": serialize_transcript(transcript),
+    }
+
+
+async def files_for_messages(
+    session: AsyncSession, message_ids: list[int]
+) -> dict[int, list[dict[str, Any]]]:
+    """Attachments (with their transcripts) of the given message rows."""
+    result: dict[int, list[dict[str, Any]]] = {}
+    if not message_ids:
+        return result
+    media_rows = (
+        await session.execute(
+            select(MediaFile)
+            .where(MediaFile.message_id.in_(message_ids))
+            .order_by(MediaFile.id)
+        )
+    ).scalars().all()
+    transcripts: dict[int, Transcript] = {}
+    if media_rows:
+        transcripts = {
+            t.media_id: t
+            for t in (
+                await session.execute(
+                    select(Transcript).where(Transcript.media_id.in_([m.id for m in media_rows]))
+                )
+            ).scalars().all()
+        }
+    for media in media_rows:
+        result.setdefault(media.message_id, []).append(
+            serialize_file(media, transcripts.get(media.id))
+        )
+    return result
+
+
+def serialize_message(row: Message, files: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "chat_id": row.chat_id,
+        "tg_message_id": row.tg_message_id,
+        "date": _iso(row.date),
+        "edit_date": _iso(row.edit_date),
+        "sender_id": row.sender_id,
+        "sender_name": row.sender_name,
+        "post_author": row.post_author,
+        "text": row.text,
+        "media_type": row.media_type,
+        "has_media": bool(row.has_media),
+        "grouped_id": row.grouped_id,
+        "views": row.views,
+        "forwards": row.forwards,
+        "replies_count": row.replies_count,
+        "reply_to_msg_id": row.reply_to_msg_id,
+        "fwd_from_name": row.fwd_from_name,
+        "is_service": bool(row.is_service),
+        "is_pinned": bool(row.is_pinned),
+        "files": files,
     }
 
 

@@ -57,3 +57,7 @@ redis>=5.0.1,<7
 # Telethon — user-account клиент: вход по коду/QR/2FA, iter_messages,
 # download_media. Чистый Python, ставится везде.
 Telethon>=1.41,<2
+
+# --- Claude API ---------------------------------------------------------------
+# Analyses of posts, voice/video transcripts proofreading (services/claude_ai.py).
+anthropic>=2.19,<3

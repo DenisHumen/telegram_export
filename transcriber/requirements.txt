@@ -1,0 +1,8 @@
+# GPU speech-to-text worker. CTranslate2 (under faster-whisper) needs the
+# CUDA 12 cuBLAS and cuDNN 9 runtimes; the pip wheels below ship them, so the
+# image needs no CUDA base and the host needs only the NVIDIA driver.
+faster-whisper>=1.1,<2
+nvidia-cublas-cu12>=12.4,<13
+nvidia-cudnn-cu12>=9.1,<10
+PyMySQL>=1.1,<2
+redis>=5.0.1,<7

@@ -1,6 +1,11 @@
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import * as api from '../api/client';
 import type {
+  AiAnalysis,
+  AppUser,
+  ClaudeSettings,
+  LibraryItem,
+  Me,
   Account,
   AccountStats,
   AuthState,
@@ -39,7 +44,45 @@ export const qk = {
   logs: (params: ListLogsParams) => ['logs', params] as const,
   logFiles: ['log-files'] as const,
   logFile: (name: string, tail: number) => ['log-file', name, tail] as const,
+  me: ['me'] as const,
+  pins: ['pins'] as const,
+  users: ['users'] as const,
+  claude: ['claude-settings'] as const,
+  library: (params: object) => ['library', params] as const,
+  analyses: (chatId: number, messageId?: number) => ['analyses', chatId, messageId ?? 0] as const,
 };
+
+export function useMe(): UseQueryResult<Me> {
+  return useQuery({ queryKey: qk.me, queryFn: api.getMe, retry: false, staleTime: 60_000 });
+}
+
+export function usePins(enabled = true): UseQueryResult<Chat[]> {
+  return useQuery({ queryKey: qk.pins, queryFn: api.listPins, enabled, staleTime: 30_000 });
+}
+
+export function useUsers(): UseQueryResult<AppUser[]> {
+  return useQuery({ queryKey: qk.users, queryFn: api.listUsers });
+}
+
+export function useClaudeSettings(enabled = true): UseQueryResult<ClaudeSettings> {
+  return useQuery({ queryKey: qk.claude, queryFn: api.getClaudeSettings, enabled, staleTime: 60_000 });
+}
+
+export function useLibrary(params: { chat_id?: number; search?: string; page?: number; page_size?: number }): UseQueryResult<Paginated<LibraryItem>> {
+  return useQuery({
+    queryKey: qk.library(params),
+    queryFn: () => api.listLibrary(params),
+    placeholderData: (previous) => previous,
+  });
+}
+
+export function useAnalyses(chatId: number | null, messageId?: number): UseQueryResult<AiAnalysis[]> {
+  return useQuery({
+    queryKey: qk.analyses(chatId ?? 0, messageId),
+    queryFn: () => api.listAnalyses(chatId as number, messageId),
+    enabled: chatId !== null,
+  });
+}
 
 export function useHealth(): UseQueryResult<Health> {
   return useQuery({

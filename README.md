@@ -24,7 +24,7 @@ Messages, photos, videos, round video notes, voice messages, documents and stick
 
 Telegram makes it hard to properly export a channel: the official export exists only in Telegram Desktop, it is limited in the file types it handles, and it can neither resume nor retry. TgVault connects to your account over MTProto, pulls the full history and stores everything in a local database — so the next export downloads only what is new.
 
-It runs locally, with no server of its own and no telemetry, and starts with a single command.
+Run it locally with a single command, or as a server for a whole team: password sign-in, roles and per-channel access, a live feed, GPU speech-to-text for voice messages and Claude-powered analysis.
 
 > [!NOTE]
 > The web interface and the detailed guides in [`docs/`](docs) are in Russian.
@@ -47,6 +47,12 @@ It runs locally, with no server of its own and no telemetry, and starts with a s
 | 🌐 **Offline viewer** | An `index.html` next to the archive: opens with a double click, round video notes play in a circle. |
 | 📄 **Export formats** | JSON, JSONL, CSV, TXT, HTML + `manifest.json` with statistics. |
 | ⏯ **Pause and resume** | Pause or cancel a job; after an app restart it goes back into the queue. |
+| 🔐 **Users and roles** | Username/password sign-in. Roles: admin, editor, viewer; each sees all chats or only the ones granted. |
+| 📌 **Personal pins** | Every user pins their own chats to the sidebar. |
+| 📡 **Live feed** | New posts appear by themselves (Telegram updates + a one-minute catch-up poll); photos and voice notes download at once. |
+| 🎙 **GPU speech-to-text** | Whisper large-v3: voice notes and round videos are transcribed automatically, video and audio on demand. Search covers transcripts too. |
+| ✨ **Claude** | Summary, detailed analysis, your own question, digest of several posts, transcript proofreading. Model and effort are set globally and per request. |
+| 🗃 **Library** | Save one post or file into its own folder: media + `message.md` + `transcript.txt` + Claude analyses — ready for Claude Code. |
 
 ## 📸 Screenshots
 
@@ -218,6 +224,40 @@ One pair is normally used for several accounts — that is how Telegram designed
 
 Accounts → **Add account** → enter the keys → choose **QR code** (faster) or phone number → enter the cloud password if 2FA is on → **Sync** chats → pick a channel → **Export**.
 
+## 🖥 Team server (Docker + GPU)
+
+The whole stack — app, MySQL, Redis and the speech-to-text worker — comes up from one compose file and restarts by itself after a reboot (`restart: unless-stopped`).
+
+```bash
+git clone https://github.com/DenisHumen/telegram_export.git ~/tgvault && cd ~/tgvault/deploy
+cp .env.example .env        # fill in TGV_SECRET_KEY, passwords, TGV_ADMIN_PASSWORD, the Claude key
+docker compose up -d --build
+```
+
+UI: `http://<server>:8077`. The first administrator comes from `TGV_ADMIN_USERNAME` / `TGV_ADMIN_PASSWORD` (without a password one is generated into `deploy/data/admin_password.txt`).
+
+| Service | Role | Exposed |
+|---|---|---|
+| `app` | web UI + API, live feed, Claude | `TGV_BIND:TGV_PUBLIC_PORT` (default `0.0.0.0:8077`) |
+| `mysql`, `redis` | database and event bus | stack network only |
+| `transcriber` | Whisper large-v3 on CUDA (faster-whisper, float16) | — |
+
+**GPU without nvidia-container-toolkit:** the worker gets `/dev/nvidia*` and the host driver's `libcuda.so.1`; cuBLAS/cuDNN ship inside the image, so only the NVIDIA driver is needed on the host. The model (~3 GB) downloads on first start into the `models` volume.
+
+**Moving from a local install:** a MySQL dump plus `data/`, with the same `TGV_SECRET_KEY` (otherwise Telegram sessions cannot be decrypted); stored file paths are rewritten to `/data`. Stop the old install — a Telegram session must not be used from two places at once.
+
+| Role | Can |
+|---|---|
+| Admin | everything: Telegram accounts, users, settings (incl. Claude), logs, all chats |
+| Editor | granted chats: read, export, download files, live feed, library, Claude |
+| Viewer | granted chats: read messages, transcripts and the library |
+
+Access is enforced server-side for every request, file and WebSocket event.
+
+**Claude:** set the key in Settings → Claude (stored encrypted) or `TGV_ANTHROPIC_API_KEY`; choose the default model (Opus 5.5, Fable 5.2, Sonnet 5.5, Haiku 5.5), effort, output limit, images/video frames and extra instructions. Responses stream; a refused request is retried on a fallback model.
+
+**Library for Claude Code:** `deploy/data/library/<channel>/<date>_<id>_<kind>/` holds the media, `message.md`, `transcript.txt` (and `transcript.raw.txt` before proofreading), `analysis-*.md`, `meta.json`, with `index.json` at the root. Folders refresh themselves when a transcript or analysis is ready.
+
 ## ⚙️ Configuration
 
 All settings are `TGV_`-prefixed environment variables read from the project-root `.env` (see [`.env.example`](.env.example)).
@@ -363,7 +403,8 @@ cd backend
 
 ## 🔒 Security and privacy
 
-* Everything stays local: no telemetry and no external requests other than Telegram itself.
+* No telemetry. External requests go only to Telegram and, when enabled, to the Claude API (on demand) and the Whisper model download.
+* The web UI requires sign-in: PBKDF2-SHA256 password hashes, a random session token in an HttpOnly cookie (only its hash in the DB), throttled login failures, CSRF-protected writes.
 * Telegram sessions are encrypted (Fernet) with the key from `data/secret.key` instead of being stored in plain text.
 * `.env`, `data/` and sessions are in `.gitignore`.
 * **`data/secret.key` together with the database equals full access to the account.** Treat them like a password and don't put them in the cloud.

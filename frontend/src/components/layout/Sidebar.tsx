@@ -1,15 +1,21 @@
 import { Link, useLocation } from 'react-router-dom';
 import {
+  BookMarked,
   Download,
   LayoutDashboard,
   MessagesSquare,
   PanelLeftClose,
   PanelLeftOpen,
+  Pin,
   ScrollText,
   Settings as SettingsIcon,
-  Users,
+  ShieldCheck,
+  Smartphone,
 } from 'lucide-react';
+import { chatPhotoUrl } from '../../api/client';
+import { useMe, usePins } from '../../hooks/queries';
 import { cn } from '../../lib/cn';
+import { Avatar } from '../ui/Avatar';
 import { useUiStore } from '../../store/ui';
 import { Tooltip } from '../ui/Tooltip';
 
@@ -51,15 +57,22 @@ export function Sidebar({ chatsPath }: { chatsPath: string | null }) {
   const expanded = useUiStore((state) => state.sidebarExpanded);
   const toggle = useUiStore((state) => state.toggleSidebar);
   const { pathname } = useLocation();
+  const { data: me } = useMe();
+  const { data: pins } = usePins(Boolean(me));
+  const admin = Boolean(me?.is_admin);
+  const editor = Boolean(me?.can_export);
 
-  const items: NavItem[] = [
-    { to: '/', label: 'Дашборд', icon: LayoutDashboard, match: (path) => path === '/' },
-    { to: '/accounts', label: 'Аккаунты', icon: Users, match: isAccountsRoute },
-    { to: chatsPath ?? '/accounts', label: 'Чаты', icon: MessagesSquare, match: isChatsRoute },
-    { to: '/jobs', label: 'Экспорты', icon: Download, match: (path) => path.startsWith('/jobs') },
-    { to: '/logs', label: 'Логи', icon: ScrollText, match: (path) => path.startsWith('/logs') },
-    { to: '/settings', label: 'Настройки', icon: SettingsIcon, match: (path) => path.startsWith('/settings') },
+  const all: (NavItem & { show: boolean })[] = [
+    { to: '/', label: 'Дашборд', icon: LayoutDashboard, match: (path) => path === '/', show: true },
+    { to: chatsPath ?? '/accounts', label: 'Чаты', icon: MessagesSquare, match: isChatsRoute, show: true },
+    { to: '/library', label: 'Библиотека', icon: BookMarked, match: (path) => path.startsWith('/library'), show: true },
+    { to: '/jobs', label: 'Экспорты', icon: Download, match: (path) => path.startsWith('/jobs'), show: editor },
+    { to: '/accounts', label: 'Аккаунты Telegram', icon: Smartphone, match: isAccountsRoute, show: admin },
+    { to: '/users', label: 'Пользователи', icon: ShieldCheck, match: (path) => path.startsWith('/users'), show: admin },
+    { to: '/logs', label: 'Логи', icon: ScrollText, match: (path) => path.startsWith('/logs'), show: admin },
+    { to: '/settings', label: 'Настройки', icon: SettingsIcon, match: (path) => path.startsWith('/settings'), show: true },
   ];
+  const items: NavItem[] = all.filter((item) => item.show);
 
   return (
     <aside
@@ -107,6 +120,52 @@ export function Sidebar({ chatsPath }: { chatsPath: string | null }) {
             </Tooltip>
           );
         })}
+
+        {(pins ?? []).length > 0 ? (
+          <div className="pt-4">
+            {expanded ? (
+              <p className="flex items-center gap-1.5 px-2.5 pb-1.5 text-[11px] font-medium uppercase tracking-[0.06em] text-muted">
+                <Pin className="h-3 w-3" aria-hidden /> Закреплённые
+              </p>
+            ) : (
+              <div className="mx-auto mb-1.5 h-px w-6 bg-border" />
+            )}
+            {(pins ?? []).map((chat) => {
+              const to = `/chats/${chat.id}`;
+              const active = pathname === to;
+              const link = (
+                <Link
+                  key={chat.id}
+                  to={to}
+                  aria-current={active ? 'page' : undefined}
+                  className={cn(
+                    'flex h-9 items-center gap-2.5 rounded-control text-[13px] transition-colors duration-120',
+                    expanded ? 'px-2' : 'w-9 justify-center px-0',
+                    active ? 'bg-accent-soft text-accent' : 'text-dim hover:bg-veil hover:text-text',
+                  )}
+                >
+                  <Avatar
+                    name={chat.title}
+                    seed={chat.id}
+                    size={22}
+                    src={chat.photo_path ? chatPhotoUrl(chat.photo_path) : undefined}
+                  />
+                  {expanded ? <span className="min-w-0 flex-1 truncate">{chat.title}</span> : null}
+                  {expanded && chat.live_enabled ? (
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-pill bg-success" title="Живая лента" />
+                  ) : null}
+                </Link>
+              );
+              return expanded ? (
+                link
+              ) : (
+                <Tooltip key={chat.id} label={chat.title} side="bottom" className="w-full justify-center">
+                  {link}
+                </Tooltip>
+              );
+            })}
+          </div>
+        ) : null}
       </nav>
 
       <div className="p-3">

@@ -71,6 +71,31 @@ class Settings(BaseSettings):
 
     # --- Frontend -------------------------------------------------------
     frontend_port: int = 5177
+    #: Extra origins allowed by CORS (comma separated), e.g. a dev server on
+    #: another machine. The bundled UI is same-origin and needs none.
+    cors_extra: str = ""
+
+    # --- Web-UI authentication ------------------------------------------
+    #: First administrator, created only when the user table is empty.
+    admin_username: str = "admin"
+    admin_password: str = ""
+    session_days: int = 30
+    #: Set to true when the UI is served over HTTPS (adds the Secure flag).
+    cookie_secure: bool = False
+
+    # --- Live feed -------------------------------------------------------
+    live_enabled: bool = True
+    #: Catch-up poll for followed chats (Telegram does not push every
+    #: channel update reliably, so the feed also asks for new posts).
+    live_poll_seconds: int = 60
+    #: Attachments the live feed downloads right away (others are listed and
+    #: downloaded by the next export).
+    live_download_kinds: str = "voice,video_note,photo,sticker,animation"
+    live_max_download_mb: int = 50
+
+    # --- Transcription ----------------------------------------------------
+    #: Re-queue voice files that have no transcript (worker does the work).
+    transcribe_kinds: str = "voice,video_note"
 
     @field_validator("log_level")
     @classmethod
@@ -119,12 +144,22 @@ class Settings(BaseSettings):
 
     @property
     def cors_origins(self) -> list[str]:
-        return [
+        origins = [
             f"http://127.0.0.1:{self.frontend_port}",
             f"http://localhost:{self.frontend_port}",
             f"http://127.0.0.1:{self.port}",
             f"http://localhost:{self.port}",
         ]
+        origins += [o.strip() for o in self.cors_extra.split(",") if o.strip()]
+        return origins
+
+    @property
+    def live_kinds(self) -> set[str]:
+        return {k.strip() for k in self.live_download_kinds.split(",") if k.strip()}
+
+    @property
+    def transcribe_kind_set(self) -> set[str]:
+        return {k.strip() for k in self.transcribe_kinds.split(",") if k.strip()}
 
     def ensure_dirs(self) -> None:
         for path in (

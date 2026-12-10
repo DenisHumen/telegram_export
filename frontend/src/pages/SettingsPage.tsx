@@ -1,13 +1,11 @@
 import type { ReactNode } from 'react';
-import { useMutation } from '@tanstack/react-query';
-import { Database, FolderOpen, Monitor, Moon, RefreshCw, Server, Sun, Zap } from 'lucide-react';
+import { AudioLines, Database, Monitor, Moon, RefreshCw, Server, Sun, Zap } from 'lucide-react';
 import { cn } from '../lib/cn';
-import * as api from '../api/client';
-import { useHealth, useJobs } from '../hooks/queries';
+import { useHealth, useMe } from '../hooks/queries';
+import { ClaudeSettingsSection } from '../components/settings/ClaudeSettingsSection';
 import { useWsStatus } from '../hooks/useWebSocket';
 import { useThemeStore, type ThemeMode } from '../store/theme';
 import { formatDuration } from '../lib/format';
-import { toast } from '../store/ui';
 import { PageHeader } from '../components/layout/PageHeader';
 import { Button } from '../components/ui/Button';
 import { Section } from '../components/ui/Card';
@@ -56,19 +54,12 @@ const THEME_OPTIONS: { value: ThemeMode; label: string; icon: typeof Sun }[] = [
 
 export function SettingsPage() {
   const { data: health, isLoading, isError, refetch, isFetching } = useHealth();
-  const { data: jobs } = useJobs({ page: 1, page_size: 1 }, false);
+  const { data: me } = useMe();
   const wsStatus = useWsStatus();
   const themeMode = useThemeStore((state) => state.mode);
   const setThemeMode = useThemeStore((state) => state.setMode);
-
-  const lastOutputDir = jobs?.items.find((job) => job.output_dir)?.output_dir ?? null;
-
-  const openFolderMutation = useMutation({
-    mutationFn: (path: string) => api.openFolder(path),
-    onSuccess: () => toast.success('Папка открыта'),
-    onError: (error) => toast.error('Не удалось открыть папку', api.errorMessage(error)),
-  });
-
+  const transcriber = health?.transcriber ?? null;
+  const transcriberAlive = transcriber ? Date.now() - new Date(transcriber.ts).getTime() < 120_000 : false;
   return (
     <div className="space-y-8">
       <PageHeader title="Настройки" subtitle="Внешний вид, состояние сервисов и информация о приложении">
@@ -115,7 +106,7 @@ export function SettingsPage() {
               icon={<Server className="h-4 w-4" />}
               name="Backend API"
               ok={isError ? false : !!health}
-              detail="127.0.0.1:8077 · /api"
+              detail={`${window.location.host} · /api`}
               loading={isLoading}
             />
             <ServiceRow
@@ -136,7 +127,18 @@ export function SettingsPage() {
               icon={<Zap className="h-4 w-4" />}
               name="WebSocket"
               ok={wsStatus === 'open' ? true : wsStatus === 'connecting' ? null : false}
-              detail="/ws · живые обновления прогресса и логов"
+              detail="/ws · живая лента, прогресс, расшифровки"
+            />
+            <ServiceRow
+              icon={<AudioLines className="h-4 w-4" />}
+              name="Распознавание речи (GPU)"
+              ok={health ? transcriberAlive : null}
+              detail={
+                transcriber && transcriberAlive
+                  ? `Whisper ${transcriber.model} · ${transcriber.gpu ?? transcriber.device} · ${transcriber.state === 'working' ? 'распознаёт' : 'ожидает'} · готово за сессию: ${transcriber.done}`
+                  : 'Воркер не отвечает — голосовые не распознаются'
+              }
+              loading={isLoading}
             />
           </div>
         </section>
@@ -148,8 +150,7 @@ export function SettingsPage() {
               {[
                 { label: 'Версия backend', value: health?.version ?? '—' },
                 { label: 'Аптайм', value: health ? formatDuration(health.uptime_seconds) : '—' },
-                { label: 'Frontend', value: 'React 18 · Vite · TypeScript' },
-                { label: 'Порт dev-сервера', value: '5177' },
+                { label: 'Вы вошли как', value: me ? `${me.username} (${me.role})` : '—' },
               ].map((row) => (
                 <div key={row.label} className="flex items-center justify-between gap-4 py-2.5">
                   <dt className="text-[13px] text-dim">{row.label}</dt>
@@ -159,39 +160,21 @@ export function SettingsPage() {
             </dl>
           </div>
 
-          <div>
-            <h2 className="text-[13px] font-medium text-dim">Каталог данных</h2>
-            <div className="mt-3 space-y-3">
-              <div className="rounded-card border border-border px-4 py-3">
-                <p className="micro-label">Базовый каталог</p>
-                <p className="mt-1 break-all font-mono text-[12.5px] text-text">
-                  {'<TGV_DATA_DIR>'} · по умолчанию ./data
-                </p>
+          {me?.is_admin && health?.data_dir ? (
+            <div>
+              <h2 className="text-[13px] font-medium text-dim">Каталог данных на сервере</h2>
+              <div className="mt-3 rounded-card border border-border px-4 py-3">
+                <p className="break-all font-mono text-[12.5px] text-text">{health.data_dir}</p>
                 <p className="mt-1.5 text-[12px] leading-snug text-muted">
-                  Внутри: <span className="font-mono">logs/</span>, <span className="font-mono">exports/</span>,{' '}
-                  <span className="font-mono">secret.key</span>
+                  <span className="font-mono">exports/</span> — экспорты, <span className="font-mono">live/</span> — файлы живой
+                  ленты, <span className="font-mono">library/</span> — сохранённые материалы для Claude Code.
                 </p>
               </div>
-              {lastOutputDir ? (
-                <div className="rounded-card border border-border px-4 py-3">
-                  <p className="micro-label">Последний каталог экспорта</p>
-                  <p className="mt-1 break-all font-mono text-[12.5px] text-text">{lastOutputDir}</p>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    className="mt-2.5"
-                    icon={<FolderOpen className="h-3.5 w-3.5" />}
-                    loading={openFolderMutation.isPending}
-                    onClick={() => openFolderMutation.mutate(lastOutputDir)}
-                  >
-                    Открыть в проводнике
-                  </Button>
-                </div>
-              ) : null}
             </div>
-          </div>
+          ) : null}
         </section>
       </div>
+      {me?.is_admin ? <ClaudeSettingsSection /> : null}
     </div>
   );
 }

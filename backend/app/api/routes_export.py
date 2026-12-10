@@ -9,6 +9,7 @@ from pathlib import Path
 from fastapi import APIRouter
 from sqlalchemy import func, select
 
+from app.api.access import CurrentPrincipal, ensure_chat_access, ensure_export_allowed
 from app.api.deps import ApiError, CommitRoute, CurrentJob, DbSession
 from app.api.schemas import CreateJobRequest, RebuildRequest
 from app.db.models import Account, Chat, ExportJob, JobEvent, MediaFile
@@ -20,7 +21,9 @@ router = APIRouter(prefix="/api/export", tags=["export"], route_class=CommitRout
 
 
 @router.post("/jobs", status_code=201)
-async def create_job(payload: CreateJobRequest, session: DbSession):
+async def create_job(payload: CreateJobRequest, session: DbSession, principal: CurrentPrincipal):
+    ensure_export_allowed(principal)
+    ensure_chat_access(principal, payload.chat_id)
     account = await session.get(Account, payload.account_id)
     if account is None:
         raise ApiError(404, f"Аккаунт #{payload.account_id} не найден", "ACCOUNT_NOT_FOUND")
@@ -43,12 +46,16 @@ async def create_job(payload: CreateJobRequest, session: DbSession):
     job = await jobs_service.create_job(
         session, account_id=account.id, chat_id=chat.id, options=payload.options
     )
+    # An archived chat is followed live from now on (can be switched off).
+    if not chat.live_enabled:
+        chat.live_enabled = True
     return await jobs_service.serialize(session, job)
 
 
 @router.get("/jobs")
 async def list_jobs(
     session: DbSession,
+    principal: CurrentPrincipal,
     account_id: int | None = None,
     chat_id: int | None = None,
     status: str | None = None,
@@ -56,6 +63,8 @@ async def list_jobs(
     page_size: int = 50,
 ):
     query = select(ExportJob)
+    if not principal.sees_all:
+        query = query.where(ExportJob.chat_id.in_(principal.chat_ids or {0}))
     if account_id:
         query = query.where(ExportJob.account_id == account_id)
     if chat_id:
@@ -87,7 +96,8 @@ async def get_job(job: CurrentJob, session: DbSession):
 
 
 @router.post("/jobs/{job_id}/pause")
-async def pause_job(job: CurrentJob, session: DbSession):
+async def pause_job(job: CurrentJob, session: DbSession, principal: CurrentPrincipal):
+    ensure_export_allowed(principal)
     if job.status not in {"running", "queued"}:
         raise ApiError(400, f"Нельзя приостановить задачу в статусе «{job.status}».", "BAD_STATE")
     await jobs_service.pause_job(session, job)
@@ -95,7 +105,8 @@ async def pause_job(job: CurrentJob, session: DbSession):
 
 
 @router.post("/jobs/{job_id}/resume")
-async def resume_job(job: CurrentJob, session: DbSession):
+async def resume_job(job: CurrentJob, session: DbSession, principal: CurrentPrincipal):
+    ensure_export_allowed(principal)
     if job.status != "paused":
         raise ApiError(400, "Задача не находится на паузе.", "BAD_STATE")
     await jobs_service.resume_job(session, job)
@@ -103,7 +114,8 @@ async def resume_job(job: CurrentJob, session: DbSession):
 
 
 @router.post("/jobs/{job_id}/cancel")
-async def cancel_job(job: CurrentJob, session: DbSession):
+async def cancel_job(job: CurrentJob, session: DbSession, principal: CurrentPrincipal):
+    ensure_export_allowed(principal)
     if job.status in {"completed", "cancelled", "failed"}:
         raise ApiError(400, "Задача уже завершена.", "BAD_STATE")
     await jobs_service.cancel_job(session, job)
@@ -111,7 +123,8 @@ async def cancel_job(job: CurrentJob, session: DbSession):
 
 
 @router.delete("/jobs/{job_id}")
-async def delete_job(job: CurrentJob, session: DbSession):
+async def delete_job(job: CurrentJob, session: DbSession, principal: CurrentPrincipal):
+    ensure_export_allowed(principal)
     """Delete a job.
 
     Refuses only while the job is genuinely active. A job the user already
@@ -217,7 +230,8 @@ async def job_events(job: CurrentJob, session: DbSession, after_id: int = 0, lim
 
 
 @router.post("/jobs/{job_id}/rebuild")
-async def rebuild_job(payload: RebuildRequest, job: CurrentJob, session: DbSession):
+async def rebuild_job(payload: RebuildRequest, job: CurrentJob, session: DbSession, principal: CurrentPrincipal):
+    ensure_export_allowed(principal)
     overrides = {k: v for k, v in payload.model_dump().items() if v is not None}
     try:
         written = await jobs_service.rebuild_outputs(session, job, overrides=overrides)

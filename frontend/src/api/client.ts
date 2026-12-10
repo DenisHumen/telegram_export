@@ -4,6 +4,17 @@
  */
 import type {
   Account,
+  AiAnalysis,
+  AnalyzeRequest,
+  AppUser,
+  ChatOption,
+  ClaudeSettings,
+  ClaudeSettingsPatch,
+  LibraryItem,
+  Me,
+  MessageFile,
+  Transcript,
+  UserPayload,
   AccountStats,
   AuthState,
   Chat,
@@ -72,15 +83,18 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
 
   let response: Response;
   try {
+    const headers: Record<string, string> = { 'X-Requested-With': 'tgvault' };
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
     response = await fetch(`${API_BASE}${path}`, {
       method,
       signal,
-      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      headers,
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') throw err;
-    throw new ApiError(0, 'Сервер недоступен. Проверьте, что backend запущен на 127.0.0.1:8077.', 'NETWORK_ERROR');
+    throw new ApiError(0, 'Сервер недоступен. Проверьте подключение к сети.', 'NETWORK_ERROR');
   }
 
   if (response.status === 204) return undefined as T;
@@ -104,6 +118,9 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
           ? raw.slice(0, 400)
           : `HTTP ${response.status}`;
     const code = typeof obj.code === 'string' ? obj.code : null;
+    if (response.status === 401 && code === 'AUTH_REQUIRED' && !path.startsWith('/api/session/')) {
+      window.dispatchEvent(new CustomEvent('tgv:unauthorized'));
+    }
     throw new ApiError(response.status, detail, code);
   }
 
@@ -227,6 +244,69 @@ export const openFolder = (path: string) =>
 export const fileDownloadUrl = (mediaId: number) => `${API_BASE}/api/files/download?media_id=${mediaId}`;
 export const fileThumbUrl = (mediaId: number) => `${API_BASE}/api/files/thumb?media_id=${mediaId}`;
 export const chatPhotoUrl = (path: string) => `${API_BASE}/api/files/photo?path=${encodeURIComponent(path)}`;
+
+/* ------------------------------------------------------- session & users */
+
+export const getMe = () => request<Me>('/api/session/me');
+export const login = (username: string, password: string) =>
+  request<OkResponse>('/api/session/login', { method: 'POST', body: { username, password } });
+export const logout = () => request<OkResponse>('/api/session/logout', { method: 'POST' });
+export const changePassword = (current_password: string, new_password: string) =>
+  request<OkResponse>('/api/session/password', { method: 'POST', body: { current_password, new_password } });
+
+export const listUsers = () => request<AppUser[]>('/api/users');
+export const createUser = (body: UserPayload) => request<AppUser>('/api/users', { method: 'POST', body });
+export const updateUser = (id: number, body: UserPayload) =>
+  request<AppUser>(`/api/users/${id}`, { method: 'PATCH', body });
+export const deleteUser = (id: number) => request<OkResponse>(`/api/users/${id}`, { method: 'DELETE' });
+export const logoutUserEverywhere = (id: number) =>
+  request<OkResponse>(`/api/users/${id}/logout-all`, { method: 'POST' });
+export const listChatOptions = (search?: string) =>
+  request<ChatOption[]>(`/api/users/chat-options${buildQuery({ search })}`);
+
+/* ------------------------------------------------------------- pins */
+
+export const listPins = () => request<Chat[]>('/api/pins');
+export const pinChat = (chatId: number) => request<OkResponse>(`/api/pins/${chatId}`, { method: 'PUT' });
+export const unpinChat = (chatId: number) => request<OkResponse>(`/api/pins/${chatId}`, { method: 'DELETE' });
+export const reorderPins = (chat_ids: number[]) =>
+  request<OkResponse>('/api/pins/reorder', { method: 'POST', body: { chat_ids } });
+
+/* ------------------------------------------------------- live & media */
+
+export const setChatLive = (chatId: number, enabled: boolean) =>
+  request<Chat>(`/api/chats/${chatId}/live`, { method: 'POST', body: { enabled } });
+export const transcribeMedia = (chatId: number, mediaId: number) =>
+  request<{ media_id: number; transcript: Transcript }>(`/api/chats/${chatId}/media/${mediaId}/transcribe`, {
+    method: 'POST',
+  });
+export const downloadMediaNow = (chatId: number, mediaId: number) =>
+  request<MessageFile>(`/api/chats/${chatId}/media/${mediaId}/download`, { method: 'POST' });
+
+/* ------------------------------------------------------------- Claude */
+
+export const getClaudeSettings = () => request<ClaudeSettings>('/api/ai/settings');
+export const updateClaudeSettings = (body: ClaudeSettingsPatch) =>
+  request<ClaudeSettings>('/api/ai/settings', { method: 'PATCH', body });
+export const analyze = (body: AnalyzeRequest) => request<AiAnalysis>('/api/ai/analyze', { method: 'POST', body });
+export const listAnalyses = (chatId: number, messageId?: number) =>
+  request<AiAnalysis[]>(`/api/ai/analyses${buildQuery({ chat_id: chatId, message_id: messageId })}`);
+export const deleteAnalysis = (id: number) => request<OkResponse>(`/api/ai/analyses/${id}`, { method: 'DELETE' });
+
+/* ------------------------------------------------------------- library */
+
+export const listLibrary = (params: { chat_id?: number; search?: string; page?: number; page_size?: number } = {}) =>
+  request<Paginated<LibraryItem>>(`/api/library${buildQuery({ ...params })}`);
+export const saveToLibrary = (body: { message_id: number; media_id?: number | null; note?: string; tags?: string[] }) =>
+  request<LibraryItem>('/api/library', { method: 'POST', body });
+export const updateLibraryItem = (id: number, body: { title?: string; note?: string; tags?: string[] }) =>
+  request<LibraryItem>(`/api/library/${id}`, { method: 'PATCH', body });
+export const refreshLibraryItem = (id: number) =>
+  request<LibraryItem>(`/api/library/${id}/refresh`, { method: 'POST' });
+export const deleteLibraryItem = (id: number) => request<OkResponse>(`/api/library/${id}`, { method: 'DELETE' });
+export const libraryFileUrl = (id: number, name: string) =>
+  `${API_BASE}/api/library/${id}/file?name=${encodeURIComponent(name)}`;
+export const libraryZipUrl = (id: number) => `${API_BASE}/api/library/${id}/zip`;
 
 export function errorMessage(err: unknown): string {
   if (err instanceof ApiError) return err.detail;

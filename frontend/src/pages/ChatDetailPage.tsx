@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
   Bar,
@@ -15,17 +15,25 @@ import {
   ArrowDownUp,
   ArrowLeft,
   BadgeCheck,
+  BarChart3,
   Download,
-  FileDown,
-  Paperclip,
+  ListChecks,
+  MessagesSquare,
+  Pin,
+  PinOff,
+  Radio,
   Search,
   ShieldAlert,
+  Sparkles,
   Users,
 } from 'lucide-react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { cn } from '../lib/cn';
 import * as api from '../api/client';
-import type { ListMessagesParams, MessageFile, MessageSortField, SortOrder } from '../api/types';
-import { useChat, useChatStats, useMessages } from '../hooks/queries';
+import type { Chat, ListMessagesParams, MessageSortField, SortOrder } from '../api/types';
+import { qk, useChat, useChatStats, useMe, useMessages } from '../hooks/queries';
+import { usePinToggle } from '../hooks/usePinToggle';
+import { toast } from '../store/ui';
 import { useDebounce } from '../hooks/useDebounce';
 import { chartSeries, useTokenColors } from '../store/theme';
 import { CHAT_KIND_LABEL, CHAT_KIND_TONE, MESSAGE_MEDIA_TYPES, MESSAGE_MEDIA_TYPE_LABEL } from '../lib/labels';
@@ -35,37 +43,15 @@ import { Avatar } from '../components/ui/Avatar';
 import { Badge } from '../components/ui/Badge';
 import { Button, IconButton } from '../components/ui/Button';
 import { Section, SectionHeading } from '../components/ui/Card';
-import { SelectField, TextField } from '../components/ui/Field';
+import { Segmented, SelectField, TextField } from '../components/ui/Field';
 import { EmptyState, ErrorState } from '../components/ui/EmptyState';
 import { Pagination } from '../components/ui/Pagination';
 import { SkeletonRows } from '../components/ui/Skeleton';
 import { StatTile } from '../components/ui/StatTile';
 import { ExportConfigurator } from '../components/export/ExportConfigurator';
-
-const THUMBABLE = new Set(['photo', 'video', 'animation', 'video_note', 'sticker']);
-
-/** Preview tile backed by GET /api/files/thumb — disappears when there is no thumb. */
-function FileThumb({ file }: { file: MessageFile }) {
-  const [broken, setBroken] = useState(false);
-  if (broken || file.status !== 'done' || !THUMBABLE.has(file.kind)) return null;
-  return (
-    <a
-      href={api.fileDownloadUrl(file.id)}
-      target="_blank"
-      rel="noreferrer"
-      title={file.file_name ?? file.kind}
-      className="block overflow-hidden rounded-control border border-border transition-colors duration-120 hover:border-border-strong"
-    >
-      <img
-        src={api.fileThumbUrl(file.id)}
-        alt=""
-        loading="lazy"
-        onError={() => setBroken(true)}
-        className="h-16 w-16 object-cover"
-      />
-    </a>
-  );
-}
+import { AnalyzeDialog, type AnalyzeTarget } from '../components/messages/AnalyzeDialog';
+import { MessageCard } from '../components/messages/MessageCard';
+import { SaveDialog, type SaveTarget } from '../components/messages/SaveDialog';
 
 export function ChatDetailPage() {
   const params = useParams<{ chatId: string }>();
@@ -81,8 +67,36 @@ export function ChatDetailPage() {
   const [sort, setSort] = useState<MessageSortField>('date');
   const [order, setOrder] = useState<SortOrder>('desc');
   const [page, setPage] = useState(1);
+  const [tab, setTab] = useState<'feed' | 'stats'>('feed');
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [analyzeTarget, setAnalyzeTarget] = useState<AnalyzeTarget | null>(null);
+  const [saveTarget, setSaveTarget] = useState<SaveTarget | null>(null);
+  const [freshIds, setFreshIds] = useState<Set<number>>(new Set());
+  const seenIds = useRef<Set<number> | null>(null);
+
+  const { data: me } = useMe();
+  const editor = Boolean(me?.can_export);
+  const queryClient = useQueryClient();
+  const pinToggle = usePinToggle();
+  const liveMutation = useMutation({
+    mutationFn: (enabled: boolean) => api.setChatLive(chatId as number, enabled),
+    onSuccess: (data: Chat) => {
+      queryClient.setQueryData<Chat>(qk.chat(data.id), (prev) => (prev ? { ...prev, ...data } : data));
+      void queryClient.invalidateQueries({ queryKey: qk.pins });
+      toast.success(data.live_enabled ? 'Живая лента включена' : 'Живая лента выключена');
+    },
+    onError: (err) => toast.error('Не удалось переключить', api.errorMessage(err)),
+  });
 
   const debouncedSearch = useDebounce(search, 300);
+  const filtersActive = Boolean(debouncedSearch || mediaType || dateFrom || dateTo);
+  const resetFilters = () => {
+    setSearch('');
+    setMediaType('');
+    setDateFrom('');
+    setDateTo('');
+  };
 
   const { data: chat, isLoading: chatLoading, isError: chatError, error: chatErrorValue, refetch } = useChat(chatId);
   const { data: stats, isLoading: statsLoading } = useChatStats(chatId);
@@ -106,6 +120,25 @@ export function ChatDetailPage() {
   );
 
   const { data: messages, isLoading: messagesLoading, isFetching } = useMessages(chatId, messageParams);
+
+  // Briefly highlight messages that arrived through the live feed.
+  useEffect(() => {
+    seenIds.current = null;
+  }, [chatId, messageParams]);
+  useEffect(() => {
+    if (!messages) return;
+    const ids = messages.items.map((m) => m.id);
+    if (seenIds.current === null) {
+      seenIds.current = new Set(ids);
+      return;
+    }
+    const fresh = ids.filter((id) => !seenIds.current!.has(id));
+    ids.forEach((id) => seenIds.current!.add(id));
+    if (fresh.length === 0) return;
+    setFreshIds(new Set(fresh));
+    const timer = window.setTimeout(() => setFreshIds(new Set()), 5000);
+    return () => window.clearTimeout(timer);
+  }, [messages]);
 
   const monthData = useMemo(
     () => (stats?.by_month ?? []).map((item) => ({ ...item, label: formatMonth(item.month) })),
@@ -160,15 +193,38 @@ export function ChatDetailPage() {
             <ArrowLeft className="h-4 w-4" />
           </IconButton>
         </Link>
-        <Button
-          variant="primary"
-          size="sm"
-          icon={<Download className="h-3.5 w-3.5" />}
-          disabled={!chat}
-          onClick={() => setExportOpen(true)}
-        >
-          Экспорт
-        </Button>
+        {chat ? (
+          <IconButton
+            label={chat.pinned ? 'Открепить' : 'Закрепить в боковом меню'}
+            size="sm"
+            variant="secondary"
+            onClick={() => pinToggle.mutate({ chat, pinned: !chat.pinned })}
+          >
+            {chat.pinned ? <PinOff className="h-4 w-4 text-accent" /> : <Pin className="h-4 w-4" />}
+          </IconButton>
+        ) : null}
+        {chat && editor ? (
+          <Button
+            variant={chat.live_enabled ? 'success' : 'secondary'}
+            size="sm"
+            loading={liveMutation.isPending}
+            icon={<Radio className="h-3.5 w-3.5" />}
+            onClick={() => liveMutation.mutate(!chat.live_enabled)}
+          >
+            {chat.live_enabled ? 'Живая лента: вкл' : 'Живая лента'}
+          </Button>
+        ) : null}
+        {editor ? (
+          <Button
+            variant="primary"
+            size="sm"
+            icon={<Download className="h-3.5 w-3.5" />}
+            disabled={!chat}
+            onClick={() => setExportOpen(true)}
+          >
+            Экспорт
+          </Button>
+        ) : null}
       </PageHeader>
 
       {chat ? (
@@ -213,6 +269,17 @@ export function ChatDetailPage() {
         </p>
       ) : null}
 
+      <Segmented<'feed' | 'stats'>
+        value={tab}
+        onChange={setTab}
+        options={[
+          { value: 'feed', label: 'Лента', icon: <MessagesSquare className="h-3.5 w-3.5" /> },
+          { value: 'stats', label: 'Статистика', icon: <BarChart3 className="h-3.5 w-3.5" /> },
+        ]}
+      />
+
+      {tab === 'stats' ? (
+        <>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         <StatTile
           label="Сообщений"
@@ -340,13 +407,46 @@ export function ChatDetailPage() {
         </Section>
       ) : null}
 
+        </>
+      ) : (
+        <>
       {/* --------------------------------------------------------- messages */}
       <Section
-        title="Сообщения"
-        description="Кэшированные сообщения с фильтрами"
-        action={<span className="tnum font-mono text-[12px] text-muted">{formatNumber(messages?.total ?? 0)}</span>}
+        title={
+          <span className="flex items-center gap-2">
+            Лента
+            {chat?.live_enabled ? (
+              <span className="inline-flex items-center gap-1.5 rounded-pill bg-success/12 px-2 py-0.5 text-[11px] font-normal text-success">
+                <span className="h-1.5 w-1.5 animate-soft-pulse rounded-pill bg-success" /> обновляется в реальном времени
+              </span>
+            ) : null}
+          </span>
+        }
+        description={
+          chat?.live_enabled
+            ? 'Новые посты появляются сами, голосовые и кружки расшифровываются автоматически'
+            : 'Сообщения из локального архива. Включите «Живую ленту», чтобы получать новые посты сразу'
+        }
+        action={
+          <div className="flex items-center gap-2">
+            <span className="tnum font-mono text-[12px] text-muted">{formatNumber(messages?.total ?? 0)}</span>
+            {editor ? (
+              <Button
+                size="sm"
+                variant={selecting ? 'primary' : 'secondary'}
+                icon={<ListChecks className="h-3.5 w-3.5" />}
+                onClick={() => {
+                  setSelecting((value) => !value);
+                  setSelected(new Set());
+                }}
+              >
+                {selecting ? 'Отменить выбор' : 'Выбрать'}
+              </Button>
+            ) : null}
+          </div>
+        }
       >
-        <div className="flex flex-wrap items-end gap-2">
+        <div className="sticky top-topbar z-20 -mx-2 flex flex-wrap items-end gap-2 bg-bg/90 px-2 py-2 backdrop-blur">
           <div className="relative min-w-[200px] flex-1">
             <Search
               className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted"
@@ -355,7 +455,7 @@ export function ChatDetailPage() {
             <input
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="Поиск по тексту"
+              placeholder="Поиск по тексту и расшифровкам"
               aria-label="Поиск по сообщениям"
               className="field h-9 pl-9"
             />
@@ -368,6 +468,8 @@ export function ChatDetailPage() {
             className="h-9 py-0"
           >
             <option value="">Любой тип</option>
+            <option value="speech">Голос и кружки</option>
+            <option value="any">Любое медиа</option>
             {MESSAGE_MEDIA_TYPES.map((type) => (
               <option key={type} value={type}>
                 {MESSAGE_MEDIA_TYPE_LABEL[type]}
@@ -377,6 +479,7 @@ export function ChatDetailPage() {
           <TextField
             type="date"
             aria-label="Дата с"
+            title="Дата с"
             value={dateFrom}
             onChange={(event) => setDateFrom(event.target.value)}
             wrapClassName="w-[150px]"
@@ -385,6 +488,7 @@ export function ChatDetailPage() {
           <TextField
             type="date"
             aria-label="Дата по"
+            title="Дата по"
             value={dateTo}
             onChange={(event) => setDateTo(event.target.value)}
             wrapClassName="w-[150px]"
@@ -403,89 +507,79 @@ export function ChatDetailPage() {
             <option value="type">По типу</option>
           </SelectField>
           <IconButton
-            label={order === 'asc' ? 'Сортировка: по возрастанию' : 'Сортировка: по убыванию'}
+            label={order === 'asc' ? 'Сначала старые' : 'Сначала новые'}
             variant="secondary"
             onClick={() => setOrder((value) => (value === 'asc' ? 'desc' : 'asc'))}
           >
             <ArrowDownUp className={cn('h-4 w-4 transition-transform duration-150', order === 'asc' && 'rotate-180')} />
           </IconButton>
+          {filtersActive ? (
+            <Button variant="ghost" size="sm" className="h-9" onClick={resetFilters}>
+              Сбросить
+            </Button>
+          ) : null}
         </div>
+
+        {selecting && selected.size > 0 ? (
+          <div className="sticky top-[calc(var(--topbar-h,56px)+56px)] z-20 mt-2 flex items-center gap-3 rounded-control border border-accent/30 bg-accent-soft px-3 py-2 text-[13px] text-text">
+            <span>
+              Выбрано: <b className="tnum">{selected.size}</b>
+            </span>
+            <Button
+              size="sm"
+              variant="primary"
+              icon={<Sparkles className="h-3.5 w-3.5" />}
+              onClick={() =>
+                chat &&
+                setAnalyzeTarget({
+                  chatId: chat.id,
+                  messageIds: Array.from(selected),
+                  title: `${selected.size} сообщений · ${chat.title}`,
+                  task: 'summary',
+                })
+              }
+            >
+              Сводка с Claude
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>
+              Снять выбор
+            </Button>
+          </div>
+        ) : null}
 
         {messagesLoading ? (
           <SkeletonRows rows={6} className="mt-4" />
         ) : (messages?.items.length ?? 0) === 0 ? (
           <EmptyState
-            title="Сообщений не найдено"
-            description="Возможно, чат ещё не выгружался. Запустите экспорт, чтобы наполнить локальный кэш."
+            title={filtersActive ? 'Ничего не найдено' : 'Сообщений пока нет'}
+            description={
+              filtersActive
+                ? 'Попробуйте изменить запрос или сбросить фильтры.'
+                : 'Запустите экспорт или включите живую ленту — новые посты появятся здесь.'
+            }
           />
         ) : (
-          <div className={cn('mt-2 divide-y divide-border transition-opacity duration-150', isFetching && 'opacity-60')}>
+          <div className={cn('mt-1 divide-y divide-border transition-opacity duration-150', isFetching && 'opacity-80')}>
             {messages?.items.map((message) => (
-              <article key={message.id} className="flex gap-3 py-3">
-                <Avatar name={message.sender_name ?? '—'} seed={message.sender_id ?? message.id} size={28} />
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-                    <span className="text-[13px] font-medium text-text">
-                      {message.sender_name ?? 'Без отправителя'}
-                    </span>
-                    <span className="tnum font-mono text-[11px] text-muted">#{message.tg_message_id}</span>
-                    <span className="tnum text-[11.5px] text-muted">{formatDate(message.date)}</span>
-                    {message.is_service ? <Badge>служебное</Badge> : null}
-                    {message.media_type && message.media_type !== 'none' ? (
-                      <Badge tone="accent">{MESSAGE_MEDIA_TYPE_LABEL[message.media_type] ?? message.media_type}</Badge>
-                    ) : null}
-                    {message.views !== null ? (
-                      <span className="tnum text-[11.5px] text-muted">{formatNumber(message.views)} просмотров</span>
-                    ) : null}
-                  </div>
-                  {message.text ? (
-                    <p className="mt-1 whitespace-pre-line break-words text-[13px] leading-relaxed text-dim">
-                      {truncate(message.text, 480)}
-                    </p>
-                  ) : null}
-                  {message.files.some((file) => THUMBABLE.has(file.kind) && file.status === 'done') ? (
-                    <div className="mt-2 flex flex-wrap gap-1.5">
-                      {message.files.map((file) => (
-                        <FileThumb key={`thumb-${file.id}`} file={file} />
-                      ))}
-                    </div>
-                  ) : null}
-                  {message.files.length > 0 ? (
-                    <div className="mt-2 flex flex-wrap gap-1.5">
-                      {message.files.map((file) => {
-                        const downloaded = file.status === 'done';
-                        const body = (
-                          <>
-                            <Paperclip className="h-3 w-3 shrink-0" aria-hidden />
-                            <span className="max-w-[240px] truncate">{file.file_name ?? file.kind}</span>
-                            {file.size ? <span className="tnum text-muted">{formatBytes(file.size)}</span> : null}
-                            {downloaded ? <FileDown className="h-3 w-3 shrink-0" aria-hidden /> : null}
-                          </>
-                        );
-                        return downloaded ? (
-                          <a
-                            key={file.id}
-                            href={api.fileDownloadUrl(file.id)}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1.5 rounded-control border border-border px-2 py-1 font-mono text-[11.5px] text-dim transition-colors duration-120 hover:border-accent/45 hover:text-accent"
-                          >
-                            {body}
-                          </a>
-                        ) : (
-                          <span
-                            key={file.id}
-                            title={`Статус: ${file.status}`}
-                            className="inline-flex items-center gap-1.5 rounded-control border border-border px-2 py-1 font-mono text-[11.5px] text-muted"
-                          >
-                            {body}
-                          </span>
-                        );
-                      })}
-                    </div>
-                  ) : null}
-                </div>
-              </article>
+              <MessageCard
+                key={message.id}
+                message={message}
+                chat={chat}
+                canEdit={editor}
+                highlighted={freshIds.has(message.id)}
+                selectable={selecting}
+                selected={selected.has(message.id)}
+                onToggleSelect={() =>
+                  setSelected((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(message.id)) next.delete(message.id);
+                    else next.add(message.id);
+                    return next;
+                  })
+                }
+                onAnalyze={setAnalyzeTarget}
+                onSave={(m, file) => setSaveTarget({ message: m, file })}
+              />
             ))}
           </div>
         )}
@@ -496,11 +590,20 @@ export function ChatDetailPage() {
             pages={messages?.pages ?? 1}
             total={messages?.total ?? 0}
             unitLabel="сообщений"
-            onPage={setPage}
+            onPage={(next) => {
+              setPage(next);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
             className="border-t border-border"
           />
         ) : null}
       </Section>
+
+      <AnalyzeDialog target={analyzeTarget} onClose={() => setAnalyzeTarget(null)} />
+      <SaveDialog target={saveTarget} onClose={() => setSaveTarget(null)} />
+
+        </>
+      )}
 
       {chat ? (
         <ExportConfigurator open={exportOpen} onClose={() => setExportOpen(false)} chat={chat} stats={stats} />

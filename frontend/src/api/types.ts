@@ -11,6 +11,10 @@ export interface Health {
   redis: boolean;
   version: string;
   uptime_seconds: number;
+  data_dir?: string;
+  ws_clients?: number;
+  transcriber?: TranscriberStatus | null;
+  live_enabled?: boolean;
 }
 
 /* ------------------------------------------------------------------ 4.1 */
@@ -126,6 +130,10 @@ export interface Chat {
   media_cached: number;
   bytes_cached: number;
   last_synced_at: string | null;
+  /** New messages are pulled in real time. */
+  live_enabled: boolean;
+  /** Pinned by the current web user (per-user, not Telegram's pin). */
+  pinned?: boolean;
 }
 
 export interface ChatStats {
@@ -141,6 +149,18 @@ export interface ChatStats {
   active_job_id: number | null;
 }
 
+export type TranscriptStatus = 'queued' | 'processing' | 'done' | 'failed';
+
+export interface Transcript {
+  status: TranscriptStatus;
+  text: string | null;
+  polished?: boolean;
+  language?: string | null;
+  model?: string | null;
+  error?: string | null;
+  updated_at?: string | null;
+}
+
 export interface MessageFile {
   id: number;
   kind: string;
@@ -148,22 +168,185 @@ export interface MessageFile {
   size: number | null;
   status: string;
   rel_path: string | null;
+  mime_type?: string | null;
+  duration?: number | null;
+  width?: number | null;
+  height?: number | null;
+  transcript: Transcript | null;
 }
 
 export interface MessageRow {
   id: number;
+  chat_id: number;
   tg_message_id: number;
   date: string;
+  edit_date?: string | null;
   sender_id: number | null;
   sender_name: string | null;
+  post_author?: string | null;
   text: string | null;
   media_type: string;
   has_media: boolean;
   grouped_id: number | null;
   views: number | null;
+  forwards?: number | null;
+  replies_count?: number | null;
   reply_to_msg_id: number | null;
+  fwd_from_name?: string | null;
   is_service: boolean;
+  is_pinned?: boolean;
   files: MessageFile[];
+}
+
+/* ------------------------------------------------------- web users & roles */
+
+export type UserRole = 'admin' | 'editor' | 'viewer';
+
+export interface Me {
+  id: number;
+  username: string;
+  display_name: string | null;
+  role: UserRole;
+  is_admin: boolean;
+  all_chats: boolean;
+  can_export: boolean;
+  chat_ids: number[];
+}
+
+export interface AppUserChat {
+  id: number;
+  title: string;
+  kind: ChatKind;
+  account_id: number;
+  username: string | null;
+}
+
+export interface AppUser {
+  id: number;
+  username: string;
+  display_name: string | null;
+  role: UserRole;
+  is_active: boolean;
+  all_chats: boolean;
+  can_export: boolean;
+  chats: AppUserChat[];
+  sessions: number;
+  created_at: string;
+  last_login_at: string | null;
+}
+
+export interface UserPayload {
+  username?: string;
+  display_name?: string | null;
+  password?: string;
+  role?: UserRole;
+  is_active?: boolean;
+  all_chats?: boolean;
+  chat_ids?: number[];
+}
+
+export interface ChatOption {
+  id: number;
+  title: string;
+  kind: ChatKind;
+  username: string | null;
+  messages_cached: number;
+  account_id: number;
+  account_label: string;
+}
+
+/* ------------------------------------------------------------- Claude */
+
+export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export type AiTask = 'summary' | 'analysis' | 'transcript_polish' | 'custom';
+
+export interface ClaudeSettings {
+  enabled: boolean;
+  model: string;
+  effort: Effort;
+  max_tokens: number;
+  fallbacks: boolean;
+  include_images: boolean;
+  video_frames: number;
+  system_extra?: string;
+  api_key_set: boolean;
+  api_key_source: 'settings' | 'env' | null;
+  api_key_masked?: string | null;
+  models: { id: string; label: string }[];
+  efforts: Effort[];
+  tasks: { id: AiTask; label: string }[];
+}
+
+export interface ClaudeSettingsPatch {
+  enabled?: boolean;
+  model?: string;
+  effort?: Effort;
+  max_tokens?: number;
+  fallbacks?: boolean;
+  include_images?: boolean;
+  video_frames?: number;
+  system_extra?: string;
+  api_key?: string;
+}
+
+export interface AiAnalysis {
+  id: number;
+  chat_id: number;
+  message_id: number | null;
+  media_id: number | null;
+  library_item_id: number | null;
+  task: AiTask;
+  task_label: string;
+  prompt: string | null;
+  model: string;
+  effort: Effort | null;
+  status: 'running' | 'done' | 'failed';
+  result: string | null;
+  error: string | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  created_at: string;
+  finished_at: string | null;
+}
+
+export interface AnalyzeRequest {
+  chat_id: number;
+  message_ids: number[];
+  media_id?: number | null;
+  task: AiTask;
+  prompt?: string;
+  model?: string;
+  effort?: Effort;
+  library_item_id?: number;
+}
+
+/* ------------------------------------------------------------- library */
+
+export interface LibraryItem {
+  id: number;
+  chat_id: number;
+  chat_title: string | null;
+  message_id: number;
+  media_id: number | null;
+  title: string;
+  note: string | null;
+  tags: string[];
+  dir: string;
+  abs_dir: string;
+  files: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TranscriberStatus {
+  state: 'idle' | 'working';
+  model: string;
+  device: string;
+  compute_type: string;
+  gpu: string | null;
+  current_media_id: number | null;
+  done: number;
+  ts: string;
 }
 
 export interface Paginated<T> {
@@ -452,6 +635,13 @@ export type WsMessage =
   | { type: 'chat_sync'; ts: string; payload: ChatSyncProgress }
   | { type: 'log'; ts: string; payload: LogRow }
   | { type: 'account'; ts: string; payload: Account }
+  | { type: 'message_new'; ts: string; payload: { chat_id: number; message: MessageRow } }
+  | { type: 'message_update'; ts: string; payload: { chat_id: number; message: MessageRow } }
+  | {
+      type: 'transcript';
+      ts: string;
+      payload: { chat_id: number; message_id: number; media_id: number; transcript: Transcript };
+    }
   | { type: 'pong'; ts?: string };
 
 export type WsMessageType = WsMessage['type'];

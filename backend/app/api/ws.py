@@ -25,8 +25,40 @@ router = APIRouter()
 _PING_INTERVAL = 25.0
 
 
+#: Events a non-admin may receive, provided the payload's chat is theirs.
+_CHAT_SCOPED = {"message_new", "message_update", "transcript", "job_progress"}
+_ALWAYS = {"hello", "pong"}
+
+
+def _chat_of(message: dict) -> int | None:
+    payload = message.get("payload")
+    if isinstance(payload, dict):
+        value = payload.get("chat_id")
+        return int(value) if isinstance(value, int) else None
+    return None
+
+
+def _visible(message: dict, principal) -> bool:
+    if principal.is_admin:
+        return True
+    kind = message.get("type")
+    if kind in _ALWAYS:
+        return True
+    if kind in _CHAT_SCOPED:
+        return principal.can_see_chat(_chat_of(message))
+    return False
+
+
 @router.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket) -> None:
+    from app.api.access import load_principal
+    from app.security import SESSION_COOKIE
+
+    principal = websocket.scope.get("state", {}).get("principal")
+    if principal is None:
+        await websocket.close(code=4401)
+        return
+    token = websocket.cookies.get(SESSION_COOKIE)
     await websocket.accept()
     queue = bus.new_subscriber()
     log.debug("WebSocket client connected (%s total)", bus.subscriber_count)
@@ -35,6 +67,8 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         """Bus -> browser. Ends on any send failure, which frees the socket."""
         while True:
             message = await queue.get()
+            if not _visible(message, principal):
+                continue
             await websocket.send_text(json.dumps(message, default=str))
 
     async def listen() -> None:
@@ -49,9 +83,15 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 await websocket.send_text(json.dumps({"type": "pong"}))
 
     async def heartbeat() -> None:
-        """Keep proxies from closing an idle socket."""
+        """Keep proxies from closing an idle socket; drop revoked sessions."""
+        nonlocal principal
         while True:
             await asyncio.sleep(_PING_INTERVAL)
+            fresh = await load_principal(token)
+            if fresh is None:
+                await websocket.close(code=4401)
+                return
+            principal = fresh  # picks up changed chat grants
             await websocket.send_text(json.dumps({"type": "pong"}))
 
     tasks = [

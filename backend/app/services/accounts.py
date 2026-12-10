@@ -143,37 +143,74 @@ async def stats(session: AsyncSession, account: Account) -> dict[str, Any]:
     }
 
 
-async def global_stats(session: AsyncSession) -> dict[str, Any]:
-    """Dashboard totals across every account."""
-    return {
-        "accounts": int(await session.scalar(select(func.count(Account.id))) or 0),
-        "authorized_accounts": int(
+async def global_stats(
+    session: AsyncSession, chat_ids: frozenset[int] | set[int] | None = None
+) -> dict[str, Any]:
+    """Dashboard totals across every account (or only ``chat_ids``)."""
+    scoped = chat_ids is not None
+    ids = chat_ids or {0}
+
+    def chats_q(q):
+        return q.where(Chat.id.in_(ids)) if scoped else q
+
+    def msgs_q(q):
+        return q.where(Message.chat_id.in_(ids)) if scoped else q
+
+    def media_q(q):
+        return q.where(MediaFile.chat_id.in_(ids)) if scoped else q
+
+    def jobs_q(q):
+        return q.where(ExportJob.chat_id.in_(ids)) if scoped else q
+
+    if scoped:
+        account_ids = set(
+            (await session.execute(select(Chat.account_id).where(Chat.id.in_(ids)))).scalars().all()
+        )
+        accounts = len(account_ids)
+        authorized = int(
+            await session.scalar(
+                select(func.count(Account.id)).where(
+                    Account.id.in_(account_ids or {0}), Account.status == "authorized"
+                )
+            )
+            or 0
+        )
+    else:
+        accounts = int(await session.scalar(select(func.count(Account.id))) or 0)
+        authorized = int(
             await session.scalar(
                 select(func.count(Account.id)).where(Account.status == "authorized")
             )
             or 0
-        ),
-        "chats": int(await session.scalar(select(func.count(Chat.id))) or 0),
-        "messages": int(await session.scalar(select(func.count(Message.id))) or 0),
+        )
+    return {
+        "accounts": accounts,
+        "authorized_accounts": authorized,
+        "chats": int(await session.scalar(chats_q(select(func.count(Chat.id)))) or 0),
+        "messages": int(await session.scalar(msgs_q(select(func.count(Message.id)))) or 0),
         "media_files": int(
             await session.scalar(
-                select(func.count(MediaFile.id)).where(MediaFile.status == "done")
+                media_q(select(func.count(MediaFile.id)).where(MediaFile.status == "done"))
             )
             or 0
         ),
         "bytes": int(
             await session.scalar(
-                select(func.coalesce(func.sum(MediaFile.size), 0)).where(
-                    MediaFile.status == "done"
+                media_q(
+                    select(func.coalesce(func.sum(MediaFile.size), 0)).where(
+                        MediaFile.status == "done"
+                    )
                 )
             )
             or 0
         ),
-        "jobs": int(await session.scalar(select(func.count(ExportJob.id))) or 0),
+        "jobs": int(await session.scalar(jobs_q(select(func.count(ExportJob.id)))) or 0),
         "running_jobs": int(
             await session.scalar(
-                select(func.count(ExportJob.id)).where(
-                    ExportJob.status.in_(("queued", "running", "paused"))
+                jobs_q(
+                    select(func.count(ExportJob.id)).where(
+                        ExportJob.status.in_(("queued", "running", "paused"))
+                    )
                 )
             )
             or 0

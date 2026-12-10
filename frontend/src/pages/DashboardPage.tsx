@@ -3,7 +3,7 @@ import { useQueries } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { ArrowRight, Database, Download, HardDrive, Image, MessagesSquare, Plus, Users } from 'lucide-react';
 import * as api from '../api/client';
-import { qk, useAccounts, useJobs, useLogs } from '../hooks/queries';
+import { qk, useAccounts, useJobs, useLogs, useMe } from '../hooks/queries';
 import type { AccountStats } from '../api/types';
 import { cn } from '../lib/cn';
 import { formatBytes, formatNumber, formatRelative, formatTime } from '../lib/format';
@@ -27,8 +27,10 @@ export function DashboardPage() {
     error: accountsErrorValue,
     refetch: refetchAccounts,
   } = useAccounts();
+  const { data: me } = useMe();
+  const admin = Boolean(me?.is_admin);
   const { data: jobs, isLoading: jobsLoading } = useJobs({ page: 1, page_size: 8 });
-  const { data: logs, isLoading: logsLoading } = useLogs({ limit: 12 }, 5000);
+  const { data: logs, isLoading: logsLoading } = useLogs({ limit: 12 }, admin ? 5000 : false);
 
   const statsQueries = useQueries({
     queries: (accounts ?? []).map((account) => ({
@@ -73,18 +75,26 @@ export function DashboardPage() {
     return (
       <>
         <PageHeader title="Дашборд" subtitle="Обзор архива и активных экспортов" />
-        <EmptyState
-          art={<NoAccountsArt />}
-          title="Аккаунтов пока нет"
-          description="Добавьте Telegram-аккаунт, чтобы синхронизировать чаты и начать выгружать архив: сообщения, фото, видео, кружочки и голосовые."
-          action={
-            <Link to="/accounts/new">
-              <Button variant="primary" icon={<Plus className={ICON} />}>
-                Добавить аккаунт
-              </Button>
-            </Link>
-          }
-        />
+        {admin ? (
+          <EmptyState
+            art={<NoAccountsArt />}
+            title="Аккаунтов пока нет"
+            description="Добавьте Telegram-аккаунт, чтобы синхронизировать чаты и начать выгружать архив: сообщения, фото, видео, кружочки и голосовые."
+            action={
+              <Link to="/accounts/new">
+                <Button variant="primary" icon={<Plus className={ICON} />}>
+                  Добавить аккаунт
+                </Button>
+              </Link>
+            }
+          />
+        ) : (
+          <EmptyState
+            art={<NoAccountsArt />}
+            title="Нет доступных чатов"
+            description="Администратор ещё не выдал вам доступ ни к одному каналу или чату."
+          />
+        )}
       </>
     );
   }
@@ -92,16 +102,20 @@ export function DashboardPage() {
   return (
     <div className="space-y-8">
       <PageHeader title="Дашборд" subtitle="Обзор архива и активных экспортов">
-        <Link to="/accounts/new">
-          <Button variant="secondary" size="sm" icon={<Plus className={ICON} />}>
-            Аккаунт
-          </Button>
-        </Link>
-        <Link to="/jobs">
-          <Button variant="primary" size="sm" icon={<Download className={ICON} />}>
-            Экспорты{runningJobs.length > 0 ? ` · ${runningJobs.length}` : ''}
-          </Button>
-        </Link>
+        {admin ? (
+          <Link to="/accounts/new">
+            <Button variant="secondary" size="sm" icon={<Plus className={ICON} />}>
+              Аккаунт
+            </Button>
+          </Link>
+        ) : null}
+        {me?.can_export ? (
+          <Link to="/jobs">
+            <Button variant="primary" size="sm" icon={<Download className={ICON} />}>
+              Экспорты{runningJobs.length > 0 ? ` · ${runningJobs.length}` : ''}
+            </Button>
+          </Link>
+        ) : null}
       </PageHeader>
 
       {/* --------------------------------------------------------- hero row */}
@@ -213,6 +227,7 @@ export function DashboardPage() {
           </div>
         </section>
 
+        {admin ? (
         <section>
           <SectionHeading
             title="Последние события"
@@ -244,6 +259,7 @@ export function DashboardPage() {
             )}
           </div>
         </section>
+        ) : null}
       </div>
     </div>
   );

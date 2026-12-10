@@ -23,7 +23,20 @@ from sqlalchemy import text
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app import __version__
-from app.api import routes_accounts, routes_auth, routes_chats, routes_export, routes_logs, ws
+from app.api import (
+    routes_accounts,
+    routes_ai,
+    routes_auth,
+    routes_chats,
+    routes_export,
+    routes_library,
+    routes_logs,
+    routes_pins,
+    routes_session,
+    routes_users,
+    ws,
+)
+from app.api.access import AuthMiddleware, CurrentPrincipal
 from app.bus import bus
 from app.config import settings
 from app.db.bootstrap import init_db
@@ -31,6 +44,7 @@ from app.db.session import dispose_engine, get_engine, session_scope
 from app.logging_setup import setup_logging, start_log_writer, stop_log_writer
 from app.services import accounts as accounts_service
 from app.services import jobs as jobs_service
+from app.services.live import live
 from app.tg.manager import manager
 
 log = logging.getLogger("tgvault.main")
@@ -51,12 +65,14 @@ async def lifespan(app: FastAPI):
     await jobs_service.recover_interrupted()
     await jobs_service.start_scheduler()
     await _reconnect_accounts()
+    await live.start()
 
     log.info("Ready on http://%s:%s", settings.host, settings.port)
     try:
         yield
     finally:
         log.info("TgVault shutting down…")
+        await live.stop()
         await jobs_service.stop_scheduler()
         await manager.disconnect_all()
         await stop_log_writer()
@@ -105,6 +121,8 @@ app = FastAPI(
     redoc_url=None,
 )
 
+# Added first so CORS (added next) wraps it and still answers preflights.
+app.add_middleware(AuthMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
@@ -159,7 +177,7 @@ async def unhandled_error_handler(request: Request, exc: Exception) -> JSONRespo
 
 
 @app.get("/api/health", tags=["system"])
-async def health() -> dict:
+async def health(principal: CurrentPrincipal) -> dict:
     db_ok = True
     try:
         async with get_engine().connect() as conn:
@@ -167,7 +185,16 @@ async def health() -> dict:
     except Exception as exc:  # noqa: BLE001
         log.debug("Health check DB probe failed: %s", exc)
         db_ok = False
-    return {
+    transcriber = None
+    if bus.redis is not None:
+        try:
+            import json as _json
+
+            raw = await bus.redis.get("tgvault:transcriber")
+            transcriber = _json.loads(raw) if raw else None
+        except Exception:  # noqa: BLE001
+            transcriber = None
+    data = {
         "status": "ok" if db_ok else "degraded",
         "db": db_ok,
         "redis": bus.redis_ok,
@@ -175,14 +202,21 @@ async def health() -> dict:
         "uptime_seconds": int(time.monotonic() - _STARTED_AT),
         "data_dir": str(settings.data_path),
         "ws_clients": bus.subscriber_count,
+        "transcriber": transcriber,
+        "live_enabled": settings.live_enabled,
     }
+    if not principal.is_admin:
+        data.pop("data_dir")
+    return data
 
 
 @app.get("/api/stats", tags=["system"])
-async def global_stats() -> dict:
-    """Dashboard totals across all accounts."""
+async def global_stats(principal: CurrentPrincipal) -> dict:
+    """Dashboard totals across all accounts (or the chats this user may see)."""
     async with session_scope() as session:
-        return await accounts_service.global_stats(session)
+        return await accounts_service.global_stats(
+            session, None if principal.sees_all else principal.chat_ids
+        )
 
 
 app.include_router(routes_accounts.router)
@@ -190,6 +224,11 @@ app.include_router(routes_auth.router)
 app.include_router(routes_chats.router)
 app.include_router(routes_export.router)
 app.include_router(routes_logs.router)
+app.include_router(routes_session.router)
+app.include_router(routes_users.router)
+app.include_router(routes_pins.router)
+app.include_router(routes_ai.router)
+app.include_router(routes_library.router)
 app.include_router(ws.router)
 
 

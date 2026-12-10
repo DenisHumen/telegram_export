@@ -46,6 +46,22 @@ export function useWsCacheBridge(): void {
     });
   });
 
+  // Live feed: any new/edited message or finished transcript refreshes the
+  // open message list of that chat (cheap: only the visible page refetches).
+  const refreshChat = (chatId: number) => {
+    void queryClient.invalidateQueries({ queryKey: ['messages', chatId] });
+    void queryClient.invalidateQueries({ queryKey: qk.chatStats(chatId) });
+  };
+  useWsSubscribe('message_new', ({ payload }) => {
+    refreshChat(payload.chat_id);
+    void queryClient.invalidateQueries({ queryKey: qk.pins });
+  });
+  useWsSubscribe('message_update', ({ payload }) => refreshChat(payload.chat_id));
+  useWsSubscribe('transcript', ({ payload }) => {
+    void queryClient.invalidateQueries({ queryKey: ['messages', payload.chat_id] });
+    if (payload.transcript.status === 'done') void queryClient.invalidateQueries({ queryKey: ['library'] });
+  });
+
   useWsSubscribe('chat_sync', ({ payload }) => {
     if (payload.done) {
       void queryClient.invalidateQueries({ queryKey: ['chats'] });

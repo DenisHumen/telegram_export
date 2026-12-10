@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useParams } from 'react-router-dom';
-import { ArrowDownUp, BadgeCheck, Download, RefreshCw, Search, ShieldAlert } from 'lucide-react';
+import { ArrowDownUp, BadgeCheck, Download, Pin, PinOff, Radio, RefreshCw, Search, ShieldAlert } from 'lucide-react';
 import { cn } from '../lib/cn';
 import * as api from '../api/client';
 import type { Chat, ChatKind, ChatSortField, ListChatsParams, SortOrder } from '../api/types';
-import { useAccount, useChats } from '../hooks/queries';
+import { useAccount, useChats, useMe } from '../hooks/queries';
+import { usePinToggle } from '../hooks/usePinToggle';
 import { useDebounce } from '../hooks/useDebounce';
 import { useWsSubscribe } from '../hooks/useWebSocket';
 import { CHAT_KIND_LABEL, CHAT_KIND_TONE } from '../lib/labels';
@@ -58,6 +59,10 @@ export function ChatsPage() {
   const [syncProgress, setSyncProgress] = useState<{ synced: number; done: boolean } | null>(null);
 
   const debouncedSearch = useDebounce(search, 300);
+  const { data: me } = useMe();
+  const pinToggle = usePinToggle();
+  const admin = Boolean(me?.is_admin);
+  const editor = Boolean(me?.can_export);
   const { data: account } = useAccount(accountId);
 
   useEffect(() => {
@@ -114,15 +119,17 @@ export function ChatsPage() {
             : 'Диалоги и каналы аккаунта'
         }
       >
-        <Button
-          variant="primary"
-          size="sm"
-          icon={<RefreshCw className={cn('h-3.5 w-3.5', syncMutation.isPending && 'animate-spin')} />}
-          disabled={syncMutation.isPending || accountId === null}
-          onClick={() => syncMutation.mutate()}
-        >
-          Синхронизировать
-        </Button>
+        {admin ? (
+          <Button
+            variant="primary"
+            size="sm"
+            icon={<RefreshCw className={cn('h-3.5 w-3.5', syncMutation.isPending && 'animate-spin')} />}
+            disabled={syncMutation.isPending || accountId === null}
+            onClick={() => syncMutation.mutate()}
+          >
+            Синхронизировать
+          </Button>
+        ) : null}
       </PageHeader>
 
       {syncProgress || syncMutation.isPending ? (
@@ -210,11 +217,11 @@ export function ChatsPage() {
               >
                 Сбросить фильтры
               </Button>
-            ) : (
+            ) : admin ? (
               <Button variant="primary" loading={syncMutation.isPending} onClick={() => syncMutation.mutate()}>
                 Синхронизировать
               </Button>
-            )
+            ) : null
           }
         />
       ) : (
@@ -254,6 +261,12 @@ export function ChatsPage() {
                           {chat.is_scam ? (
                             <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-danger" aria-label="Scam" />
                           ) : null}
+                          {chat.pinned ? <Pin className="h-3 w-3 shrink-0 text-accent" aria-label="Закреплён" /> : null}
+                          {chat.live_enabled ? (
+                            <span className="inline-flex shrink-0 items-center gap-1 rounded-pill bg-success/12 px-1.5 py-px text-[10.5px] text-success">
+                              <Radio className="h-2.5 w-2.5" aria-hidden /> live
+                            </span>
+                          ) : null}
                         </div>
                         <p className="truncate font-mono text-[11px] text-muted">
                           {chat.username ? `@${chat.username}` : `id ${chat.tg_chat_id}`}
@@ -271,18 +284,34 @@ export function ChatsPage() {
                     {formatDate(chat.last_message_date)}
                   </td>
                   <td className="py-2 pr-3 text-right">
-                    <span className="tnum font-mono text-[12.5px] text-text">
-                      {formatNumber(chat.messages_cached)}
-                    </span>
-                    <span className="tnum block font-mono text-[11px] text-muted">
-                      {formatNumber(chat.media_cached)} медиа · {formatBytes(chat.bytes_cached)}
-                    </span>
+                    {chat.messages_cached > 0 ? (
+                      <>
+                        <span className="tnum font-mono text-[12.5px] text-text">
+                          {formatNumber(chat.messages_cached)}
+                        </span>
+                        <span className="tnum block font-mono text-[11px] text-muted">
+                          {formatNumber(chat.media_cached)} медиа · {formatBytes(chat.bytes_cached)}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-[12.5px] text-muted">—</span>
+                    )}
                   </td>
                   <td className="py-2 text-right">
-                    <div className="flex items-center justify-end" onClick={(event) => event.stopPropagation()}>
-                      <IconButton label="Настроить экспорт" size="sm" onClick={() => setExportChat(chat)}>
-                        <Download className="h-4 w-4" />
+                    <div className="flex items-center justify-end gap-0.5" onClick={(event) => event.stopPropagation()}>
+                      <IconButton
+                        label={chat.pinned ? 'Открепить' : 'Закрепить у себя'}
+                        size="sm"
+                        className={cn(!chat.pinned && 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100')}
+                        onClick={() => pinToggle.mutate({ chat, pinned: !chat.pinned })}
+                      >
+                        {chat.pinned ? <PinOff className="h-4 w-4 text-accent" /> : <Pin className="h-4 w-4" />}
                       </IconButton>
+                      {editor ? (
+                        <IconButton label="Настроить экспорт" size="sm" onClick={() => setExportChat(chat)}>
+                          <Download className="h-4 w-4" />
+                        </IconButton>
+                      ) : null}
                     </div>
                   </td>
                 </tr>

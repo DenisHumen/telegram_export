@@ -12,6 +12,7 @@ from fastapi import APIRouter
 from fastapi.responses import FileResponse
 from sqlalchemy import select
 
+from app.api.access import AdminPrincipal, CurrentPrincipal, ensure_chat_access
 from app.api.deps import ApiError, CommitRoute, DbSession
 from app.api.schemas import OpenFolderRequest
 from app.config import settings
@@ -25,6 +26,7 @@ router = APIRouter(prefix="/api", tags=["logs"], route_class=CommitRoute)
 @router.get("/logs")
 async def list_logs(
     session: DbSession,
+    _admin: AdminPrincipal,
     level: str | None = None,
     account_id: int | None = None,
     job_id: int | None = None,
@@ -66,7 +68,7 @@ async def list_logs(
 
 
 @router.get("/logs/files")
-async def list_log_files():
+async def list_log_files(_admin: AdminPrincipal):
     files = []
     for path in sorted(settings.logs_path.glob("*.log*")):
         try:
@@ -80,7 +82,7 @@ async def list_log_files():
 
 
 @router.get("/logs/files/{name}")
-async def tail_log_file(name: str, tail: int = 500):
+async def tail_log_file(_admin: AdminPrincipal, name: str, tail: int = 500):
     # Reject anything that is not a plain filename inside the logs directory.
     if "/" in name or "\\" in name or ".." in name or name.startswith("."):
         raise ApiError(400, "Некорректное имя файла.", "BAD_FILENAME")
@@ -108,8 +110,10 @@ def _guard_path(path: Path) -> Path:
 
 
 @router.get("/files/download")
-async def download_file(session: DbSession, media_id: int):
+async def download_file(session: DbSession, principal: CurrentPrincipal, media_id: int):
     media = await session.get(MediaFile, media_id)
+    if media is not None:
+        ensure_chat_access(principal, media.chat_id)
     if media is None or not media.abs_path:
         raise ApiError(404, "Файл не найден.", "FILE_NOT_FOUND")
     path = _guard_path(Path(media.abs_path))
@@ -121,7 +125,7 @@ async def download_file(session: DbSession, media_id: int):
 
 
 @router.get("/files/thumb")
-async def download_thumb(session: DbSession, media_id: int):
+async def download_thumb(session: DbSession, principal: CurrentPrincipal, media_id: int):
     """Preview for a media file.
 
     Returns the ``thumb`` companion downloaded with ``download_thumbs``; for a
@@ -130,6 +134,7 @@ async def download_thumb(session: DbSession, media_id: int):
     media = await session.get(MediaFile, media_id)
     if media is None:
         raise ApiError(404, "Файл не найден.", "FILE_NOT_FOUND")
+    ensure_chat_access(principal, media.chat_id)
 
     thumb = (
         await session.execute(
@@ -153,11 +158,15 @@ async def chat_photo(path: str):
     if not path:
         raise ApiError(400, "Не указан путь.", "BAD_PATH")
     resolved = _guard_path(settings.data_path / path)
+    # Only avatars: this endpoint takes a path, so without the check it would
+    # serve any file of the data directory (other chats' exports, secret.key).
+    if settings.avatars_path.resolve() not in resolved.parents:
+        raise ApiError(403, "Доступ к этому пути запрещён.", "PATH_FORBIDDEN")
     return FileResponse(resolved, media_type="image/jpeg")
 
 
 @router.post("/system/open-folder")
-async def open_folder(payload: OpenFolderRequest):
+async def open_folder(payload: OpenFolderRequest, _admin: AdminPrincipal):
     """Open an export folder in the OS file manager.
 
     Restricted to directories the app itself produced. The server listens on

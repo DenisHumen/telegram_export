@@ -47,3 +47,7 @@ pnpm-debug.log*
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# production stack runtime
+deploy/.env
+deploy/data/

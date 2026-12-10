@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
+from app.api.access import require_admin
 from app.api.deps import ApiError, CommitRoute, CurrentAccount, DbSession
 from app.api.schemas import CodeRequest, PasswordRequest, PhoneRequest
 from app.tg import auth as auth_service
@@ -13,7 +14,12 @@ from app.tg.auth import AuthError
 
 log = logging.getLogger("tgvault.api.auth")
 
-router = APIRouter(prefix="/api/auth", tags=["auth"], route_class=CommitRoute)
+router = APIRouter(
+    prefix="/api/auth",
+    tags=["auth"],
+    route_class=CommitRoute,
+    dependencies=[Depends(require_admin)],
+)
 
 
 def _fail(exc: AuthError) -> ApiError:

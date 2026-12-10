@@ -12,6 +12,7 @@ from datetime import datetime
 from sqlalchemy import (
     JSON,
     Boolean,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -108,6 +109,8 @@ class Chat(Base):
     media_cached: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     bytes_cached: Mapped[int] = mapped_column(BIG, default=0, nullable=False)
     last_synced_at: Mapped[datetime | None] = mapped_column(TS)
+    #: Follow new messages in real time (Telegram updates + periodic catch-up).
+    live_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
     raw: Mapped[dict | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(TS, default=utcnow, nullable=False)
@@ -326,3 +329,230 @@ class Setting(Base):
     skey: Mapped[str] = mapped_column(String(64), primary_key=True)
     svalue: Mapped[dict | None] = mapped_column(JSON)
     updated_at: Mapped[datetime] = mapped_column(TS, default=utcnow, onupdate=utcnow, nullable=False)
+
+
+# --------------------------------------------------------------------------
+# web-UI users, access control and sessions
+# --------------------------------------------------------------------------
+
+
+class AppUser(Base):
+    """A person who signs in to the TgVault web UI (not a Telegram account).
+
+    Roles:
+      * ``admin``  — everything: Telegram accounts, users, settings, logs;
+      * ``editor`` — works with the chats granted: export, download, save to
+        the library, Claude analyses, follow live;
+      * ``viewer`` — reads the chats granted (messages, transcripts, library).
+    Non-admins see only the chats in ``app_user_chats`` (or all with ``all_chats``).
+    """
+
+    __tablename__ = "app_users"
+    __table_args__ = (
+        UniqueConstraint("username", name="uq_app_users_username"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4", "mysql_collate": "utf8mb4_unicode_ci"},
+    )
+
+    id: Mapped[int] = mapped_column(PK, primary_key=True, autoincrement=True)
+    username: Mapped[str] = mapped_column(String(64), nullable=False)
+    display_name: Mapped[str | None] = mapped_column(String(128))
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    role: Mapped[str] = mapped_column(String(16), default="viewer", nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    all_chats: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    can_export: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+    created_at: Mapped[datetime] = mapped_column(TS, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(TS, default=utcnow, onupdate=utcnow, nullable=False)
+    last_login_at: Mapped[datetime | None] = mapped_column(TS)
+
+    @property
+    def is_admin(self) -> bool:
+        return self.role == "admin"
+
+
+class AppUserChat(Base):
+    """Grants one user access to one chat."""
+
+    __tablename__ = "app_user_chats"
+    __table_args__ = (
+        UniqueConstraint("user_id", "chat_id", name="uq_app_user_chats"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4", "mysql_collate": "utf8mb4_unicode_ci"},
+    )
+
+    id: Mapped[int] = mapped_column(PK, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        BIG, ForeignKey("app_users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    chat_id: Mapped[int] = mapped_column(
+        BIG, ForeignKey("chats.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+
+
+class AppSession(Base):
+    """A signed-in browser. Only the SHA-256 of the cookie token is stored."""
+
+    __tablename__ = "app_sessions"
+    __table_args__ = (
+        UniqueConstraint("token_hash", name="uq_app_sessions_token"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4", "mysql_collate": "utf8mb4_unicode_ci"},
+    )
+
+    id: Mapped[int] = mapped_column(PK, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        BIG, ForeignKey("app_users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(TS, default=utcnow, nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(TS, default=utcnow, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(TS, nullable=False)
+    ip: Mapped[str | None] = mapped_column(String(64))
+    user_agent: Mapped[str | None] = mapped_column(String(255))
+
+
+# --------------------------------------------------------------------------
+# speech-to-text
+# --------------------------------------------------------------------------
+
+
+class Transcript(Base):
+    """Speech-to-text result for one voice / video-note file.
+
+    Rows are produced by the GPU worker (``transcriber/worker.py``), which
+    discovers downloaded voice files on its own; the API only reads them and
+    can re-queue one (``status='queued'``).
+    """
+
+    __tablename__ = "transcripts"
+    __table_args__ = (
+        UniqueConstraint("media_id", name="uq_transcripts_media"),
+        Index("ix_transcripts_status", "status"),
+        Index("ix_transcripts_chat", "chat_id"),
+        Index("ix_transcripts_message", "message_id"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4", "mysql_collate": "utf8mb4_unicode_ci"},
+    )
+
+    id: Mapped[int] = mapped_column(PK, primary_key=True, autoincrement=True)
+    media_id: Mapped[int] = mapped_column(
+        BIG, ForeignKey("media_files.id", ondelete="CASCADE"), nullable=False
+    )
+    message_id: Mapped[int] = mapped_column(
+        BIG, ForeignKey("messages.id", ondelete="CASCADE"), nullable=False
+    )
+    chat_id: Mapped[int] = mapped_column(
+        BIG, ForeignKey("chats.id", ondelete="CASCADE"), nullable=False
+    )
+
+    status: Mapped[str] = mapped_column(String(16), default="queued", nullable=False)
+    #: Current text — Whisper output, or Claude's proofread of it.
+    text: Mapped[str | None] = mapped_column(LONGTEXT)
+    #: Original Whisper output, kept when the text is proofread.
+    text_raw: Mapped[str | None] = mapped_column(LONGTEXT)
+    language: Mapped[str | None] = mapped_column(String(8))
+    duration: Mapped[float | None] = mapped_column(Float)
+    model: Mapped[str | None] = mapped_column(String(64))
+    error: Mapped[str | None] = mapped_column(Text)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(TS, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(TS, default=utcnow, onupdate=utcnow, nullable=False)
+
+
+# --------------------------------------------------------------------------
+# saved materials and Claude analyses
+# --------------------------------------------------------------------------
+
+
+class LibraryItem(Base):
+    """A message (and optionally one of its files) saved to ``data/library``.
+
+    Each item is a folder: the media file, ``message.md`` (text + metadata),
+    ``transcript.txt`` once speech is recognised and ``analysis-*.md`` for
+    Claude analyses — laid out so Claude Code can read it straight from disk.
+    """
+
+    __tablename__ = "library_items"
+    __table_args__ = (
+        Index("ix_library_chat", "chat_id"),
+        Index("ix_library_message", "message_id"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4", "mysql_collate": "utf8mb4_unicode_ci"},
+    )
+
+    id: Mapped[int] = mapped_column(PK, primary_key=True, autoincrement=True)
+    chat_id: Mapped[int] = mapped_column(
+        BIG, ForeignKey("chats.id", ondelete="CASCADE"), nullable=False
+    )
+    message_id: Mapped[int] = mapped_column(
+        BIG, ForeignKey("messages.id", ondelete="CASCADE"), nullable=False
+    )
+    media_id: Mapped[int | None] = mapped_column(
+        BIG, ForeignKey("media_files.id", ondelete="SET NULL")
+    )
+    user_id: Mapped[int | None] = mapped_column(
+        BIG, ForeignKey("app_users.id", ondelete="SET NULL")
+    )
+    title: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    note: Mapped[str | None] = mapped_column(Text)
+    tags: Mapped[list | None] = mapped_column(JSON)
+    rel_dir: Mapped[str] = mapped_column(String(768), nullable=False)
+    files: Mapped[list | None] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(TS, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(TS, default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class AiAnalysis(Base):
+    """One Claude request over a message / file / library item."""
+
+    __tablename__ = "ai_analyses"
+    __table_args__ = (
+        Index("ix_ai_chat", "chat_id"),
+        Index("ix_ai_message", "message_id"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4", "mysql_collate": "utf8mb4_unicode_ci"},
+    )
+
+    id: Mapped[int] = mapped_column(PK, primary_key=True, autoincrement=True)
+    chat_id: Mapped[int] = mapped_column(
+        BIG, ForeignKey("chats.id", ondelete="CASCADE"), nullable=False
+    )
+    message_id: Mapped[int | None] = mapped_column(
+        BIG, ForeignKey("messages.id", ondelete="CASCADE")
+    )
+    media_id: Mapped[int | None] = mapped_column(
+        BIG, ForeignKey("media_files.id", ondelete="SET NULL")
+    )
+    library_item_id: Mapped[int | None] = mapped_column(
+        BIG, ForeignKey("library_items.id", ondelete="SET NULL")
+    )
+    user_id: Mapped[int | None] = mapped_column(
+        BIG, ForeignKey("app_users.id", ondelete="SET NULL")
+    )
+    task: Mapped[str] = mapped_column(String(32), default="analyze", nullable=False)
+    prompt: Mapped[str | None] = mapped_column(Text)
+    model: Mapped[str] = mapped_column(String(64), nullable=False)
+    effort: Mapped[str | None] = mapped_column(String(16))
+    status: Mapped[str] = mapped_column(String(16), default="running", nullable=False)
+    result: Mapped[str | None] = mapped_column(LONGTEXT)
+    error: Mapped[str | None] = mapped_column(Text)
+    input_tokens: Mapped[int | None] = mapped_column(Integer)
+    output_tokens: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(TS, default=utcnow, nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(TS)
+
+
+class AppUserPin(Base):
+    """A chat one user pinned for themselves (each user has their own list)."""
+
+    __tablename__ = "app_user_pins"
+    __table_args__ = (
+        UniqueConstraint("user_id", "chat_id", name="uq_app_user_pins"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4", "mysql_collate": "utf8mb4_unicode_ci"},
+    )
+
+    id: Mapped[int] = mapped_column(PK, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        BIG, ForeignKey("app_users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    chat_id: Mapped[int] = mapped_column(
+        BIG, ForeignKey("chats.id", ondelete="CASCADE"), nullable=False
+    )
+    position: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(TS, default=utcnow, nullable=False)
