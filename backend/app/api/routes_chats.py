@@ -136,3 +136,16 @@ async def download_media_now(
             raise ApiError(502, "Не удалось скачать файл из Telegram.", "DOWNLOAD_FAILED")
         await session.refresh(media)
     return chats_service.serialize_file(media)
+
+
+@router.post("/{chat_id}/history/older")
+async def load_older_history(chat: CurrentChat, session: DbSession, limit: int = 100):
+    """Fetch the next page of older messages from Telegram into the archive."""
+    account = await session.get(Account, chat.account_id)
+    if account is None or account.status != "authorized":
+        raise ApiError(400, "Аккаунт Telegram не в сети — историю загрузить нельзя.", "NOT_AUTHORIZED")
+    await session.commit()
+    try:
+        return await live.fetch_older(chat.account_id, chat.id, max(10, min(200, limit)))
+    except RuntimeError as exc:
+        raise ApiError(502, str(exc), "HISTORY_FAILED") from exc

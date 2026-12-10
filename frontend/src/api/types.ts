@@ -636,7 +636,7 @@ export type WsMessage =
   | { type: 'log'; ts: string; payload: LogRow }
   | { type: 'account'; ts: string; payload: Account }
   | { type: 'message_new'; ts: string; payload: { chat_id: number; message: MessageRow } }
-  | { type: 'message_update'; ts: string; payload: { chat_id: number; message: MessageRow } }
+  | { type: 'message_update'; ts: string; payload: { chat_id: number; message: MessageRow | null } }
   | {
       type: 'transcript';
       ts: string;

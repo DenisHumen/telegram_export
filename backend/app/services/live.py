@@ -237,16 +237,46 @@ class LiveService:
             log.info("Live: %s new message(s) in chat #%s", len(fetched), chat_id)
         return len(fetched)
 
+    async def fetch_older(self, account_id: int, chat_id: int, limit: int = 100) -> dict[str, Any]:
+        """Pull the next ``limit`` messages older than the oldest archived one.
+
+        Called by the feed when the user scrolls past the start of the local
+        archive, so the history loads from Telegram on demand.
+        """
+        handle = manager.get(account_id)
+        if handle is None or not handle.client.is_connected():
+            raise RuntimeError("Аккаунт Telegram не в сети.")
+        lock = self._locks.setdefault(chat_id, asyncio.Lock())
+        async with lock:
+            async with session_scope() as session:
+                chat = await session.get(Chat, chat_id)
+                if chat is None:
+                    raise RuntimeError("Чат не найден.")
+                oldest = await session.scalar(
+                    select(func.min(Message.tg_message_id)).where(Message.chat_id == chat_id)
+                )
+                entity = await self._entity(handle.client, chat)
+            fetched: list[Any] = []
+            async for message in handle.client.iter_messages(
+                entity, offset_id=int(oldest or 0), limit=limit
+            ):
+                fetched.append(message)
+        fetched.reverse()
+        added = await self.ingest(account_id, chat_id, fetched, publish=False) if fetched else 0
+        return {"fetched": len(fetched), "added": added, "exhausted": len(fetched) < limit}
+
     # -- storing -------------------------------------------------------------
 
-    async def ingest(self, account_id: int, chat_id: int, messages: list[Any]) -> None:
+    async def ingest(
+        self, account_id: int, chat_id: int, messages: list[Any], *, publish: bool = True
+    ) -> int:
         stored: list[tuple[int, bool]] = []  # (message pk, is_new)
         downloads: list[tuple[int, Any]] = []  # (media pk, telethon message)
 
         async with session_scope() as session:
             chat = await session.get(Chat, chat_id)
             if chat is None:
-                return
+                return 0
             for message in messages:
                 row = extract_message(message)
                 if row is None:
@@ -325,15 +355,19 @@ class LiveService:
                 chat.messages_cached = (chat.messages_cached or 0) + new_count
 
         if not stored:
-            return
-        await self._publish(chat_id, stored)
+            return 0
+        if publish:
+            await self._publish(chat_id, stored)
         if downloads:
             task = asyncio.create_task(
-                self._download_all(account_id, chat_id, downloads, [pk for pk, _ in stored]),
+                self._download_all(
+                    account_id, chat_id, downloads, [pk for pk, _ in stored] if publish else []
+                ),
                 name=f"live-dl-{chat_id}",
             )
             self._bg.add(task)
             task.add_done_callback(self._bg.discard)
+        return sum(1 for _, is_new in stored if is_new)
 
     @staticmethod
     def _wants_download(info: dict[str, Any]) -> bool:
@@ -425,7 +459,11 @@ class LiveService:
     ) -> None:
         for media_id, message in items:
             await self.download_media(account_id, media_id, message)
-        await self._publish(chat_id, [(pk, False) for pk in message_ids])
+        if message_ids:
+            await self._publish(chat_id, [(pk, False) for pk in message_ids])
+        else:
+            # History backfill: one refresh for the whole batch.
+            await bus.publish("message_update", {"chat_id": chat_id, "message": None})
 
 
 async def wake_transcriber(media_id: int | None = None) -> None:

@@ -340,6 +340,10 @@ export function TelegramFeed({
   const stickToBottom = useRef(true);
   const lastNewest = useRef<number | null>(null);
   const [unseen, setUnseen] = useState(0);
+  // Telegram history beyond the local archive: loaded on demand.
+  const [remote, setRemote] = useState<'idle' | 'loading' | 'exhausted' | 'error'>('idle');
+  const remoteBusy = useRef(false);
+  const filtered = Boolean(params.search || params.media_type || params.date_from || params.date_to);
   const [atBottom, setAtBottom] = useState(true);
   const [fresh, setFresh] = useState<Set<number>>(new Set());
 
@@ -373,7 +377,26 @@ export function TelegramFeed({
     stickToBottom.current = true;
     lastNewest.current = null;
     setUnseen(0);
+    setRemote('idle');
   }, [chatId, params]);
+
+  const loadRemote = async () => {
+    const box = scrollRef.current;
+    if (!box || chatId === null || remoteBusy.current) return;
+    remoteBusy.current = true;
+    setRemote('loading');
+    try {
+      const result = await api.loadOlderHistory(chatId, 100);
+      anchor.current = { height: box.scrollHeight, top: box.scrollTop };
+      await query.refetch();
+      setRemote(result.exhausted || result.fetched === 0 ? 'exhausted' : 'idle');
+    } catch (err) {
+      setRemote('error');
+      toast.error('Не удалось загрузить историю', api.errorMessage(err));
+    } finally {
+      remoteBusy.current = false;
+    }
+  };
 
   // Keep the reading position when older messages are prepended, follow the
   // bottom when the user is there, otherwise count unseen new posts.
@@ -405,16 +428,19 @@ export function TelegramFeed({
     if (!box || !sentinel) return;
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries[0].isIntersecting && query.hasNextPage && !query.isFetchingNextPage && items.length > 0) {
+        if (!entries[0].isIntersecting || items.length === 0 || query.isFetching) return;
+        if (query.hasNextPage && !query.isFetchingNextPage) {
           anchor.current = { height: box.scrollHeight, top: box.scrollTop };
           void query.fetchNextPage();
+        } else if (!query.hasNextPage && !filtered && remote === 'idle') {
+          void loadRemote();
         }
       },
       { root: box, rootMargin: '400px 0px 0px 0px' },
     );
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [query, items.length]);
+  }, [query, items.length, remote, filtered]);
 
   const onScroll = () => {
     const box = scrollRef.current;
@@ -446,8 +472,22 @@ export function TelegramFeed({
             <div className="flex justify-center py-3 text-muted">
               <Loader2 className="h-4 w-4 animate-spin" />
             </div>
+          ) : remote === 'loading' ? (
+            <div className="flex items-center justify-center gap-2 py-3 text-[12px] text-muted">
+              <Loader2 className="h-4 w-4 animate-spin" /> Загружаю историю из Telegram…
+            </div>
           ) : !query.hasNextPage && items.length > 0 ? (
-            <p className="py-3 text-center text-[11.5px] text-muted">Начало архива · {formatNumber(total)} сообщений</p>
+            <div className="flex justify-center py-3">
+              {remote === 'exhausted' ? (
+                <span className="tg-service">Начало чата · {formatNumber(total)} сообщений</span>
+              ) : filtered ? (
+                <span className="text-[11.5px] text-muted">Найдено в архиве: {formatNumber(total)}</span>
+              ) : (
+                <button type="button" onClick={() => void loadRemote()} className="tg-service hover:text-accent">
+                  {remote === 'error' ? 'Повторить загрузку истории' : 'Загрузить более ранние сообщения'}
+                </button>
+              )}
+            </div>
           ) : null}
 
           {query.isLoading ? (

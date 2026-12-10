@@ -278,6 +278,11 @@ export const reorderPins = (chat_ids: number[]) =>
 
 /* ------------------------------------------------------- live & media */
 
+export const loadOlderHistory = (chatId: number, limit = 100) =>
+  request<{ fetched: number; added: number; exhausted: boolean }>(
+    `/api/chats/${chatId}/history/older${buildQuery({ limit })}`,
+    { method: 'POST' },
+  );
 export const setChatLive = (chatId: number, enabled: boolean) =>
   request<Chat>(`/api/chats/${chatId}/live`, { method: 'POST', body: { enabled } });
 export const transcribeMedia = (chatId: number, mediaId: number) =>
