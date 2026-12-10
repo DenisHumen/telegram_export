@@ -41,7 +41,7 @@ export function telegramLink(chat: Chat | undefined, message: MessageRow): strin
   return null;
 }
 
-function MediaView({ file, message }: { file: MessageFile; message: MessageRow }) {
+export function MediaView({ file, message }: { file: MessageFile; message: MessageRow }) {
   const [broken, setBroken] = useState(false);
   if (file.status !== 'done' || broken) return null;
   const src = api.fileDownloadUrl(file.id);

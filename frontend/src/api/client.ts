@@ -15,6 +15,10 @@ import type {
   MessageFile,
   Transcript,
   UserPayload,
+  ClearChatRequest,
+  FsListing,
+  StorageSettings,
+  StorageUsage,
   AccountStats,
   AuthState,
   Chat,
@@ -307,6 +311,24 @@ export const deleteLibraryItem = (id: number) => request<OkResponse>(`/api/libra
 export const libraryFileUrl = (id: number, name: string) =>
   `${API_BASE}/api/library/${id}/file?name=${encodeURIComponent(name)}`;
 export const libraryZipUrl = (id: number) => `${API_BASE}/api/library/${id}/zip`;
+
+/* ------------------------------------------------------------- storage */
+
+export const getStorage = () => request<StorageUsage>('/api/storage');
+export const updateStorageSettings = (body: Partial<StorageSettings>) =>
+  request<StorageSettings>('/api/storage/settings', { method: 'PATCH', body });
+export const runCleanup = () =>
+  request<{ ok: boolean; result: { files: number; bytes: number } | null }>('/api/storage/cleanup', { method: 'POST' });
+export const clearChatCache = (chatId: number, body: ClearChatRequest) =>
+  request<{ files: number; bytes: number; messages?: number }>(`/api/storage/chats/${chatId}/clear`, {
+    method: 'POST',
+    body,
+  });
+export const fsList = (path = '') => request<FsListing>(`/api/fs/list${buildQuery({ path })}`);
+export const fsDelete = (path: string) => request<OkResponse>(`/api/fs${buildQuery({ path })}`, { method: 'DELETE' });
+export const fsDownloadUrl = (path: string) => `${API_BASE}/api/fs/download?path=${encodeURIComponent(path)}`;
+export const fsZipUrl = (path: string) => `${API_BASE}/api/fs/zip?path=${encodeURIComponent(path)}`;
+export const jobZipUrl = (jobId: number) => `${API_BASE}/api/export/jobs/${jobId}/zip`;
 
 export function errorMessage(err: unknown): string {
   if (err instanceof ApiError) return err.detail;

@@ -57,6 +57,7 @@ class LiveService:
         self._download_sem = asyncio.Semaphore(4)
         self._wake = asyncio.Event()
         self._bg: set[asyncio.Task] = set()
+        self._last_cleanup = 0.0
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -101,6 +102,22 @@ class LiveService:
             await library_service.sync_stale()
         except Exception as exc:  # noqa: BLE001
             log.warning("Library refresh failed: %s", exc)
+
+        # Hourly cache cleanup (no-op unless enabled in Хранилище).
+        now = asyncio.get_running_loop().time()
+        if now - self._last_cleanup > 3600:
+            self._last_cleanup = now
+            try:
+                from app.services import storage as storage_service
+
+                # Files deleted by hand must not stay "downloaded" in the UI.
+                async with session_scope() as session:
+                    fixed = await storage_service.reconcile_missing(session)
+                if fixed["files"]:
+                    log.info("Marked %s missing file(s) as evicted", fixed["files"])
+                await storage_service.auto_cleanup()
+            except Exception as exc:  # noqa: BLE001
+                log.warning("Cache cleanup failed: %s", exc)
 
         async with session_scope() as session:
             rows = (

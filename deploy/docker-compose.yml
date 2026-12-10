@@ -49,6 +49,8 @@ services:
       dockerfile: Dockerfile
     image: tgvault-app:latest
     restart: unless-stopped
+    # Files in ./data belong to the host user, not root.
+    user: "${TGV_UID:-1000}:${TGV_GID:-1000}"
     depends_on:
       mysql:
         condition: service_healthy

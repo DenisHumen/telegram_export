@@ -51,6 +51,7 @@ import { StatTile } from '../components/ui/StatTile';
 import { ExportConfigurator } from '../components/export/ExportConfigurator';
 import { AnalyzeDialog, type AnalyzeTarget } from '../components/messages/AnalyzeDialog';
 import { MessageCard } from '../components/messages/MessageCard';
+import { TelegramFeed } from '../components/messages/TelegramFeed';
 import { SaveDialog, type SaveTarget } from '../components/messages/SaveDialog';
 
 export function ChatDetailPage() {
@@ -119,7 +120,19 @@ export function ChatDetailPage() {
     [debouncedSearch, mediaType, dateFrom, dateTo, sort, order, page],
   );
 
-  const { data: messages, isLoading: messagesLoading, isFetching } = useMessages(chatId, messageParams);
+  const { data: messages, isLoading: messagesLoading, isFetching } = useMessages(
+    sort === 'date' ? null : chatId,
+    messageParams,
+  );
+  const feedParams = useMemo(
+    () => ({
+      search: debouncedSearch || undefined,
+      media_type: mediaType || undefined,
+      date_from: dateFrom || undefined,
+      date_to: dateTo || undefined,
+    }),
+    [debouncedSearch, mediaType, dateFrom, dateTo],
+  );
 
   // Briefly highlight messages that arrived through the live feed.
   useEffect(() => {
@@ -260,26 +273,31 @@ export function ChatDetailPage() {
               Идёт экспорт · задача #{stats.active_job_id}
             </Link>
           ) : null}
+          {chat.live_enabled ? (
+            <span className="inline-flex items-center gap-1.5 rounded-pill bg-success/12 px-2 py-0.5 text-[11.5px] text-success">
+              <span className="h-1.5 w-1.5 animate-soft-pulse rounded-pill bg-success" /> live
+            </span>
+          ) : null}
+          <div className={cn('flex items-center gap-2', !stats?.active_job_id && 'ml-auto')}>
+            <Segmented<'feed' | 'stats'>
+              value={tab}
+              onChange={setTab}
+              options={[
+                { value: 'feed', label: 'Лента', icon: <MessagesSquare className="h-3.5 w-3.5" /> },
+                { value: 'stats', label: 'Статистика', icon: <BarChart3 className="h-3.5 w-3.5" /> },
+              ]}
+            />
+          </div>
         </div>
       ) : null}
 
-      {chat?.about ? (
-        <p className="max-w-3xl whitespace-pre-line text-[13px] leading-relaxed text-dim">
-          {truncate(chat.about, 600)}
-        </p>
-      ) : null}
-
-      <Segmented<'feed' | 'stats'>
-        value={tab}
-        onChange={setTab}
-        options={[
-          { value: 'feed', label: 'Лента', icon: <MessagesSquare className="h-3.5 w-3.5" /> },
-          { value: 'stats', label: 'Статистика', icon: <BarChart3 className="h-3.5 w-3.5" /> },
-        ]}
-      />
-
       {tab === 'stats' ? (
         <>
+          {chat?.about ? (
+            <p className="max-w-3xl whitespace-pre-line text-[13px] leading-relaxed text-dim">
+              {truncate(chat.about, 600)}
+            </p>
+          ) : null}
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         <StatTile
           label="Сообщений"
@@ -411,42 +429,8 @@ export function ChatDetailPage() {
       ) : (
         <>
       {/* --------------------------------------------------------- messages */}
-      <Section
-        title={
-          <span className="flex items-center gap-2">
-            Лента
-            {chat?.live_enabled ? (
-              <span className="inline-flex items-center gap-1.5 rounded-pill bg-success/12 px-2 py-0.5 text-[11px] font-normal text-success">
-                <span className="h-1.5 w-1.5 animate-soft-pulse rounded-pill bg-success" /> обновляется в реальном времени
-              </span>
-            ) : null}
-          </span>
-        }
-        description={
-          chat?.live_enabled
-            ? 'Новые посты появляются сами, голосовые и кружки расшифровываются автоматически'
-            : 'Сообщения из локального архива. Включите «Живую ленту», чтобы получать новые посты сразу'
-        }
-        action={
-          <div className="flex items-center gap-2">
-            <span className="tnum font-mono text-[12px] text-muted">{formatNumber(messages?.total ?? 0)}</span>
-            {editor ? (
-              <Button
-                size="sm"
-                variant={selecting ? 'primary' : 'secondary'}
-                icon={<ListChecks className="h-3.5 w-3.5" />}
-                onClick={() => {
-                  setSelecting((value) => !value);
-                  setSelected(new Set());
-                }}
-              >
-                {selecting ? 'Отменить выбор' : 'Выбрать'}
-              </Button>
-            ) : null}
-          </div>
-        }
-      >
-        <div className="sticky top-topbar z-20 -mx-2 flex flex-wrap items-end gap-2 bg-bg/90 px-2 py-2 backdrop-blur">
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-end gap-2">
           <div className="relative min-w-[200px] flex-1">
             <Search
               className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted"
@@ -498,14 +482,15 @@ export function ChatDetailPage() {
             aria-label="Сортировка"
             value={sort}
             onChange={(event) => setSort(event.target.value as MessageSortField)}
-            wrapClassName="w-[140px]"
+            wrapClassName="w-[200px]"
             className="h-9 py-0"
           >
-            <option value="date">По дате</option>
+            <option value="date">Лента (как в Telegram)</option>
             <option value="size">По размеру</option>
             <option value="views">По просмотрам</option>
             <option value="type">По типу</option>
           </SelectField>
+          {sort !== 'date' ? (
           <IconButton
             label={order === 'asc' ? 'Сначала старые' : 'Сначала новые'}
             variant="secondary"
@@ -513,15 +498,30 @@ export function ChatDetailPage() {
           >
             <ArrowDownUp className={cn('h-4 w-4 transition-transform duration-150', order === 'asc' && 'rotate-180')} />
           </IconButton>
+          ) : null}
           {filtersActive ? (
             <Button variant="ghost" size="sm" className="h-9" onClick={resetFilters}>
               Сбросить
             </Button>
           ) : null}
+          {editor ? (
+            <Button
+              size="sm"
+              className="h-9"
+              variant={selecting ? 'primary' : 'secondary'}
+              icon={<ListChecks className="h-3.5 w-3.5" />}
+              onClick={() => {
+                setSelecting((value) => !value);
+                setSelected(new Set());
+              }}
+            >
+              {selecting ? 'Отменить' : 'Выбрать'}
+            </Button>
+          ) : null}
         </div>
 
         {selecting && selected.size > 0 ? (
-          <div className="sticky top-[calc(var(--topbar-h,56px)+56px)] z-20 mt-2 flex items-center gap-3 rounded-control border border-accent/30 bg-accent-soft px-3 py-2 text-[13px] text-text">
+          <div className="flex items-center gap-3 rounded-control border border-accent/30 bg-accent-soft px-3 py-2 text-[13px] text-text">
             <span>
               Выбрано: <b className="tnum">{selected.size}</b>
             </span>
@@ -547,7 +547,28 @@ export function ChatDetailPage() {
           </div>
         ) : null}
 
-        {messagesLoading ? (
+        {sort === 'date' ? (
+          <TelegramFeed
+            chat={chat}
+            params={feedParams}
+            canEdit={editor}
+            selectable={selecting}
+            selected={selected}
+            onToggleSelect={(ids) =>
+              setSelected((prev) => {
+                const next = new Set(prev);
+                const all = ids.every((id) => next.has(id));
+                ids.forEach((id) => (all ? next.delete(id) : next.add(id)));
+                return next;
+              })
+            }
+            onAnalyze={setAnalyzeTarget}
+            onSave={(m, file) => setSaveTarget({ message: m, file })}
+            emptyText={filtersActive ? 'Ничего не найдено' : 'Сообщений пока нет — запустите экспорт или живую ленту'}
+          />
+        ) : (
+          <>
+            {messagesLoading ? (
           <SkeletonRows rows={6} className="mt-4" />
         ) : (messages?.items.length ?? 0) === 0 ? (
           <EmptyState
@@ -584,7 +605,10 @@ export function ChatDetailPage() {
           </div>
         )}
 
-        {(messages?.pages ?? 0) > 1 ? (
+          </>
+        )}
+
+        {sort !== 'date' && (messages?.pages ?? 0) > 1 ? (
           <Pagination
             page={messages?.page ?? page}
             pages={messages?.pages ?? 1}
@@ -597,7 +621,7 @@ export function ChatDetailPage() {
             className="border-t border-border"
           />
         ) : null}
-      </Section>
+      </div>
 
       <AnalyzeDialog target={analyzeTarget} onClose={() => setAnalyzeTarget(null)} />
       <SaveDialog target={saveTarget} onClose={() => setSaveTarget(null)} />

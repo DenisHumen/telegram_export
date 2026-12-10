@@ -33,6 +33,7 @@ from app.api import (
     routes_logs,
     routes_pins,
     routes_session,
+    routes_storage,
     routes_users,
     ws,
 )
@@ -229,6 +230,7 @@ app.include_router(routes_users.router)
 app.include_router(routes_pins.router)
 app.include_router(routes_ai.router)
 app.include_router(routes_library.router)
+app.include_router(routes_storage.router)
 app.include_router(ws.router)
 
 

@@ -1,10 +1,12 @@
 import { useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
+import { useMe } from '../../hooks/queries';
 import {
   ChevronDown,
   Copy,
   FileJson,
+  FileArchive,
   FolderOpen,
   Hammer,
   ListTree,
@@ -160,11 +162,11 @@ export function JobCard({ job, compact }: { job: ExportJob; compact?: boolean })
     onError: (error) => toast.error('Не удалось выполнить действие', api.errorMessage(error)),
   });
 
-  const openFolderMutation = useMutation({
-    mutationFn: (path: string) => api.openFolder(path),
-    onSuccess: () => toast.success('Папка открыта'),
-    onError: (error) => toast.error('Не удалось открыть папку', api.errorMessage(error)),
-  });
+  const { data: me } = useMe();
+  const navigate = useNavigate();
+  // Path of the export folder inside the data dir, for the file browser.
+  const relDir = job.output_dir ? job.output_dir.slice(Math.max(0, job.output_dir.indexOf('exports/'))) : null;
+  const openInFiles = () => relDir && navigate(`/storage?tab=files&path=${encodeURIComponent(relDir)}`);
 
   const active = isJobActive(job);
   const running = job.status === 'running';
@@ -247,14 +249,18 @@ export function JobCard({ job, compact }: { job: ExportJob; compact?: boolean })
           >
             <Hammer className="h-4 w-4" />
           </IconButton>
-          <IconButton
-            label="Открыть папку экспорта"
-            size="sm"
-            disabled={!job.output_dir}
-            onClick={() => job.output_dir && openFolderMutation.mutate(job.output_dir)}
-          >
-            <FolderOpen className="h-4 w-4" />
-          </IconButton>
+          {job.output_dir ? (
+            <a href={api.jobZipUrl(job.id)} download aria-label="Скачать папку экспорта (ZIP)">
+              <IconButton label="Скачать папку экспорта (ZIP)" size="sm" tabIndex={-1}>
+                <FileArchive className="h-4 w-4" />
+              </IconButton>
+            </a>
+          ) : null}
+          {me?.is_admin ? (
+            <IconButton label="Открыть в файлах" size="sm" disabled={!job.output_dir} onClick={openInFiles}>
+              <FolderOpen className="h-4 w-4" />
+            </IconButton>
+          ) : null}
           <IconButton
             label="Манифест экспорта"
             size="sm"
@@ -393,13 +399,11 @@ export function JobCard({ job, compact }: { job: ExportJob; compact?: boolean })
               </span>
             </button>
           </Tooltip>
-          <IconButton
-            label="Открыть папку экспорта"
-            size="sm"
-            onClick={() => job.output_dir && openFolderMutation.mutate(job.output_dir)}
-          >
-            <FolderOpen className="h-3.5 w-3.5" />
-          </IconButton>
+          {me?.is_admin ? (
+            <IconButton label="Открыть в файлах" size="sm" onClick={openInFiles}>
+              <FolderOpen className="h-3.5 w-3.5" />
+            </IconButton>
+          ) : null}
         </div>
       ) : null}
 

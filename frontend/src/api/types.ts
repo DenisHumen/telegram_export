@@ -647,3 +647,52 @@ export type WsMessage =
 export type WsMessageType = WsMessage['type'];
 
 export type WsPayloadOf<T extends WsMessageType> = Extract<WsMessage, { type: T }>;
+
+/* ------------------------------------------------------------- storage */
+
+export interface StorageSettings {
+  auto_enabled: boolean;
+  live_max_age_days: number;
+  max_cache_gb: number;
+  min_free_gb: number;
+  keep_speech: boolean;
+  last_run_at: string | null;
+  last_run_result: { files: number; bytes: number } | null;
+}
+
+export interface StorageUsage {
+  disk: { total: number; used: number; free: number };
+  data_dir: string;
+  folders: { name: string; bytes: number; files: number }[];
+  chats: {
+    chat_id: number;
+    title: string;
+    username: string | null;
+    photo_path: string | null;
+    files: number;
+    bytes: number;
+    evicted: number;
+  }[];
+  settings: StorageSettings;
+}
+
+export interface FsEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size: number | null;
+  modified: number;
+}
+
+export interface FsListing {
+  path: string;
+  entries: FsEntry[];
+  size: number | null;
+}
+
+export interface ClearChatRequest {
+  kinds?: string[];
+  older_than_days?: number;
+  keep_speech?: boolean;
+  delete_messages?: boolean;
+}

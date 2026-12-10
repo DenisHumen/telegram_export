@@ -14,6 +14,7 @@ import { JobsPage } from './pages/JobsPage';
 import { LibraryPage } from './pages/LibraryPage';
 import { LogsPage } from './pages/LogsPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { StoragePage } from './pages/StoragePage';
 import { UsersPage } from './pages/UsersPage';
 
 /** Routes a non-admin must not reach (the API refuses them anyway). */
@@ -42,6 +43,7 @@ export default function App() {
             <Route path="jobs" element={<EditorOnly><JobsPage /></EditorOnly>} />
             <Route path="users" element={<AdminOnly><UsersPage /></AdminOnly>} />
             <Route path="logs" element={<AdminOnly><LogsPage /></AdminOnly>} />
+            <Route path="storage" element={<AdminOnly><StoragePage /></AdminOnly>} />
             <Route path="settings" element={<SettingsPage />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Route>

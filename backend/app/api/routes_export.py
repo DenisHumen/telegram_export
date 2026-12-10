@@ -256,3 +256,20 @@ async def job_manifest(job: CurrentJob):
         return json.loads(manifest.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise ApiError(500, f"Не удалось прочитать манифест: {exc}", "MANIFEST_UNREADABLE") from exc
+
+
+@router.get("/jobs/{job_id}/zip")
+async def job_zip(job: CurrentJob):
+    """The job's output folder as a streamed ZIP (no temp file, any size)."""
+    from fastapi.responses import StreamingResponse
+
+    from app.services import storage
+
+    if not job.output_dir or not Path(job.output_dir).is_dir():
+        raise ApiError(404, "Папка экспорта не найдена (возможно, очищена).", "NOT_FOUND")
+    folder = Path(job.output_dir)
+    return StreamingResponse(
+        storage.zip_stream(folder, folder.name),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{folder.name}.zip"'},
+    )

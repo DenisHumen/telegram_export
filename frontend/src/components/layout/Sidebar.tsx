@@ -7,6 +7,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Pin,
+  HardDrive,
   ScrollText,
   Settings as SettingsIcon,
   ShieldCheck,
@@ -69,6 +70,7 @@ export function Sidebar({ chatsPath }: { chatsPath: string | null }) {
     { to: '/jobs', label: 'Экспорты', icon: Download, match: (path) => path.startsWith('/jobs'), show: editor },
     { to: '/accounts', label: 'Аккаунты Telegram', icon: Smartphone, match: isAccountsRoute, show: admin },
     { to: '/users', label: 'Пользователи', icon: ShieldCheck, match: (path) => path.startsWith('/users'), show: admin },
+    { to: '/storage', label: 'Хранилище', icon: HardDrive, match: (path) => path.startsWith('/storage'), show: admin },
     { to: '/logs', label: 'Логи', icon: ScrollText, match: (path) => path.startsWith('/logs'), show: admin },
     { to: '/settings', label: 'Настройки', icon: SettingsIcon, match: (path) => path.startsWith('/settings'), show: true },
   ];
